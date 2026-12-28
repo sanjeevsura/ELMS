@@ -48,6 +48,13 @@ def wait_exact(label, timeout=25):
 
 def open_app(role):
     pkg = f"com.elms.{role}_app"
+    # This role suite only runs on a disposable emulator, after the separate
+    # offline permission/denial smoke. Give the test user notification
+    # permission explicitly so the OS prompt cannot obscure visual advisories.
+    assert any(adb("shell", "getprop", prop).strip() == "1" for prop in ("ro.kernel.qemu", "ro.boot.qemu")), "Not a disposable emulator"
+    if role == "driver":
+        adb("shell", "pm", "grant", pkg, "android.permission.POST_NOTIFICATIONS")
+        print("Disposable driver emulator: notification permission granted", flush=True)
     adb("shell", "am", "start", "-W", "-n", pkg + "/.MainActivity")
     return pkg
 
