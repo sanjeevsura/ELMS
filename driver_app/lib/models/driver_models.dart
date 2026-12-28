@@ -187,6 +187,7 @@ class DriverGuidanceState {
     List<LatLng>? corridorPolygon,
     List<LatLng>? predictedPath,
     bool clearEmergency = false,
+    bool clearGeometry = false,
   }) {
     return DriverGuidanceState(
       vehicleId: vehicleId ?? this.vehicleId,
@@ -215,16 +216,16 @@ class DriverGuidanceState {
       lastAckRoundtripMs: clearEmergency
           ? null
           : (lastAckRoundtripMs ?? this.lastAckRoundtripMs),
-      emergencyLocation: clearEmergency
+      emergencyLocation: (clearEmergency || clearGeometry)
           ? null
           : (emergencyLocation ?? this.emergencyLocation),
-      emergencyHeading: clearEmergency
+      emergencyHeading: (clearEmergency || clearGeometry)
           ? 0.0
           : (emergencyHeading ?? this.emergencyHeading),
-      corridorPolygon: clearEmergency
+      corridorPolygon: (clearEmergency || clearGeometry)
           ? const []
           : (corridorPolygon ?? this.corridorPolygon),
-      predictedPath: clearEmergency
+      predictedPath: (clearEmergency || clearGeometry)
           ? const []
           : (predictedPath ?? this.predictedPath),
     );

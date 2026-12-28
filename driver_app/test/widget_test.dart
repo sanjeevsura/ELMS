@@ -257,4 +257,133 @@ void main() {
       controller.dispose();
     },
   );
+
+  testWidgets(
+    'Concurrent mission advisory removes directional geometry and restores only fresh advice',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final ws = FakeDriverWsService();
+      final controller = DriverController(
+        wsService: ws,
+        audioHapticService: FakeAudioHapticService(),
+        pushService: WebSocketPushNotificationService(),
+      );
+      await controller.initialize();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: controller,
+              builder: (_, _) => ActionBanner(
+                state: controller.state,
+                busy: false,
+                onAcknowledge: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      final now = DateTime.now().toUtc();
+      Map<String, dynamic> event(String action, int sequence, String safety) =>
+          {
+            'event': 'TARGETED_ALERT',
+            'timestamp': now
+                .add(Duration(milliseconds: sequence))
+                .toIso8601String(),
+            'vehicle_id': 'V102',
+            'emergency_id': 'AMB001',
+            'payload': {
+              'action': action,
+              'safety_status': safety,
+              'action_changed': true,
+              'is_simulated': true,
+              'alert_id': 'SIM-$sequence',
+              'guidance_valid_until': now
+                  .add(const Duration(seconds: 5))
+                  .toIso8601String(),
+              'emergency_location': {'latitude': 12.0, 'longitude': 77.0},
+              'corridor_polygon': {
+                'type': 'Polygon',
+                'coordinates': [
+                  [
+                    [77.0, 12.0],
+                    [77.1, 12.1],
+                    [77.0, 12.0],
+                  ],
+                ],
+              },
+            },
+          };
+      ws.testEvents.add(event('MOVE_LEFT_WHEN_SAFE', 0, 'OBSTRUCTING'));
+      await tester.pump();
+      expect(find.text('MOVE LEFT WHEN SAFE'), findsOneWidget);
+      expect(controller.state.emergencyLocation, isNotNull);
+      ws.testEvents.add(event('GENERAL_WARNING', 1, 'MULTIPLE_EMERGENCIES'));
+      await tester.pumpAndSettle();
+      expect(controller.state.assignedAction, 'GENERAL_WARNING');
+      expect(controller.state.safetyStatus, 'MULTIPLE_EMERGENCIES');
+      expect(find.text('MULTIPLE EMERGENCY VEHICLES'), findsOneWidget);
+      expect(find.text('MOVE LEFT WHEN SAFE'), findsNothing);
+      expect(controller.state.emergencyLocation, isNull);
+      expect(controller.state.corridorPolygon, isEmpty);
+      ws.testEvents.add(event('MOVE_RIGHT_WHEN_SAFE', 2, 'OBSTRUCTING'));
+      await tester.pumpAndSettle();
+      expect(find.text('MOVE RIGHT WHEN SAFE'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 6));
+      expect(find.text('GUIDANCE EXPIRED'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
+    },
+  );
+
+  testWidgets('Secure pairing remembers server and ID but never access token', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    const token = 'test-only-token-012345678901234567890123';
+    final api = DriverApiClient(
+      httpClient: MockClient(
+        (req) async => http.Response(
+          '{"authentication_required":true,"database":{"connected":true}}',
+          200,
+        ),
+      ),
+    );
+    final ctrl = DriverController(
+      apiClient: api,
+      wsService: FakeDriverWsService(),
+      audioHapticService: FakeAudioHapticService(),
+      pushService: WebSocketPushNotificationService(),
+    );
+    await ctrl.initialize();
+    await ctrl.updateBackendHost(
+      'https://elms.example.org',
+      token: token,
+      vehicleId: 'V777',
+    );
+    expect(ctrl.secureMode, isTrue);
+    expect(ctrl.paired, isTrue);
+    expect(ctrl.secureReady, isFalse); // no authenticated connection ACK
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      prefs.getString('elms_driver_backend_host'),
+      'https://elms.example.org',
+    );
+    expect(prefs.getString('elms_driver_vehicle_id'), 'V777');
+    expect(
+      prefs.getKeys().any((key) => prefs.get(key).toString().contains(token)),
+      isFalse,
+    );
+    ctrl.dispose();
+    final restored = DriverController(
+      wsService: FakeDriverWsService(),
+      audioHapticService: FakeAudioHapticService(),
+      pushService: WebSocketPushNotificationService(),
+    );
+    await restored.initialize();
+    expect(restored.secureMode, isTrue);
+    expect(restored.paired, isFalse);
+    expect(restored.secureReady, isFalse);
+    restored.dispose();
+  });
 }

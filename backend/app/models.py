@@ -138,6 +138,7 @@ class EmergencyStartRequest(BaseModel):
     destination_lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
     destination_lon: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
     is_simulated: bool = False
+    client_timestamp: Optional[str] = None
 
     @model_validator(mode="after")
     def resolve_destination(self) -> "EmergencyStartRequest":

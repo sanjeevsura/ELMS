@@ -6,16 +6,8 @@ enum EmergencyType {
     'AMBULANCE',
     'Critical medical transport & priority corridor',
   ),
-  fire(
-    'FIRE',
-    'FIRE',
-    'Fire & rescue apparatus clearance protocol',
-  ),
-  police(
-    'POLICE',
-    'POLICE',
-    'Law enforcement rapid response & escort',
-  );
+  fire('FIRE', 'FIRE', 'Fire & rescue apparatus clearance protocol'),
+  police('POLICE', 'POLICE', 'Law enforcement rapid response & escort');
 
   const EmergencyType(this.apiValue, this.displayTitle, this.description);
   final String apiValue;
@@ -166,15 +158,15 @@ class CorridorState {
   final double? alertReductionPct;
 
   factory CorridorState.initial() => const CorridorState(
-        emergencyId: 'AMB001',
-        active: false,
-        emergencyLocation: LatLng(12.9716, 77.5946),
-        heading: 90.0,
-        speedKmh: 0.0,
-        waypoints: [],
-        polygonPoints: [],
-        vehicles: [],
-      );
+    emergencyId: 'AMB001',
+    active: false,
+    emergencyLocation: LatLng(12.9716, 77.5946),
+    heading: 90.0,
+    speedKmh: 0.0,
+    waypoints: [],
+    polygonPoints: [],
+    vehicles: [],
+  );
 
   CorridorState copyWith({
     String? emergencyId,
@@ -202,10 +194,16 @@ class CorridorState {
       polygonPoints: polygonPoints ?? this.polygonPoints,
       vehicles: vehicles ?? this.vehicles,
       nearbyCount: clearMetrics ? null : (nearbyCount ?? this.nearbyCount),
-      obstructingCount: clearMetrics ? null : (obstructingCount ?? this.obstructingCount),
-      instructedCount: clearMetrics ? null : (instructedCount ?? this.instructedCount),
+      obstructingCount: clearMetrics
+          ? null
+          : (obstructingCount ?? this.obstructingCount),
+      instructedCount: clearMetrics
+          ? null
+          : (instructedCount ?? this.instructedCount),
       calcTimeMs: clearMetrics ? null : (calcTimeMs ?? this.calcTimeMs),
-      alertReductionPct: clearMetrics ? null : (alertReductionPct ?? this.alertReductionPct),
+      alertReductionPct: clearMetrics
+          ? null
+          : (alertReductionPct ?? this.alertReductionPct),
     );
   }
 
@@ -233,10 +231,12 @@ class HealthCheckResult {
     required this.dbConnected,
     required this.latencyMs,
     required this.message,
+    this.authenticationRequired = false,
   });
 
   final bool reachable;
   final bool dbConnected;
   final int latencyMs;
   final String message;
+  final bool authenticationRequired;
 }

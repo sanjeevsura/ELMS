@@ -4,9 +4,26 @@ import 'dart:math';
 
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'server_endpoint.dart';
+
 enum DriverWsStatus { disconnected, connecting, connected }
 
 class DriverWsService {
+  DriverWsService({WebSocketChannel Function(Uri)? connectSocket})
+    : _connectSocket = connectSocket ?? WebSocketChannel.connect;
+  final WebSocketChannel Function(Uri) _connectSocket;
+  String? _credentialHost;
+  String? _credential;
+  bool _acknowledged = false;
+  Timer? _ackTimer;
+  String? _failure;
+  String? get failure => _failure;
+
+  void setCredential(String? host, String? token) {
+    _credentialHost = host;
+    _credential = token;
+  }
+
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _sub;
   Timer? _pingTimer;
@@ -29,6 +46,8 @@ class DriverWsService {
   Stream<int?> get latencyStream => _latencyController.stream;
 
   void connect(String host, {required String vehicleId}) {
+    _reconnectTimer?.cancel();
+    _failure = null;
     _currentHost = host;
     _vehicleId = vehicleId;
     _shouldReconnect = true;
@@ -43,21 +62,44 @@ class DriverWsService {
 
     _statusController.add(DriverWsStatus.connecting);
     try {
-      final uri = Uri.parse('ws://$host/ws/driver/$_vehicleId');
-      _channel = WebSocketChannel.connect(uri);
+      final uri = ServerEndpoint.uri(
+        host,
+        '/ws/driver/$_vehicleId',
+        websocket: true,
+      );
+      if (uri.scheme == 'wss' &&
+          (_credentialHost != host ||
+              _credential == null ||
+              !ServerEndpoint.validToken(_credential!))) {
+        _failure = 'Secure pairing required. Open Settings.';
+        _shouldReconnect = false;
+        _scheduleReconnect();
+        return;
+      }
+      final channel = _connectSocket(uri);
+      _channel = channel;
       _sub = _channel!.stream.listen(
         (raw) {
-          _backoffSeconds = 1;
-          _statusController.add(DriverWsStatus.connected);
-          _handleMessage(raw);
+          if (identical(_channel, channel)) _handleMessage(raw);
         },
-        onError: (_) => _scheduleReconnect(),
-        onDone: () => _scheduleReconnect(),
+        onError: (_) {
+          if (identical(_channel, channel)) _scheduleReconnect();
+        },
+        onDone: () {
+          if (!identical(_channel, channel)) return;
+          if (channel.closeCode == 1008) {
+            _failure = 'Access denied. Check vehicle ID and token in Settings.';
+            _shouldReconnect = false;
+          }
+          _scheduleReconnect();
+        },
         cancelOnError: true,
       );
 
-      _sendPing();
-      _pingTimer = Timer.periodic(const Duration(seconds: 4), (_) => _sendPing());
+      if (uri.scheme == 'wss') {
+        _channel!.sink.add(jsonEncode({'type': 'AUTH', 'token': _credential}));
+      }
+      _ackTimer = Timer(const Duration(seconds: 7), _scheduleReconnect);
     } catch (_) {
       _scheduleReconnect();
     }
@@ -68,6 +110,26 @@ class DriverWsService {
       final decoded = jsonDecode(raw as String);
       if (decoded is! Map<String, dynamic>) return;
       final event = decoded['event'] as String?;
+      if (event == 'CONNECTION_ACK') {
+        final payload = decoded['payload'];
+        if (payload is! Map ||
+            payload['client_id'] != _vehicleId ||
+            payload['client_type'] != 'driver' ||
+            payload['status'] != 'CONNECTED')
+          return;
+        _ackTimer?.cancel();
+        _acknowledged = true;
+        _backoffSeconds = 1;
+        _statusController.add(DriverWsStatus.connected);
+        _sendPing();
+        _pingTimer?.cancel();
+        _pingTimer = Timer.periodic(
+          const Duration(seconds: 4),
+          (_) => _sendPing(),
+        );
+        return;
+      }
+      if (!_acknowledged) return;
       if (event == 'PONG') {
         if (_pingSentAt != null) {
           final ms = DateTime.now().difference(_pingSentAt!).inMilliseconds;
@@ -75,22 +137,20 @@ class DriverWsService {
         }
         return;
       }
-      if (event == 'CONNECTION_ACK') {
-        _statusController.add(DriverWsStatus.connected);
-        return;
-      }
       _eventsController.add(decoded);
     } catch (_) {}
   }
 
   void _sendPing() {
-    if (_channel == null) return;
+    if (_channel == null || !_acknowledged) return;
     try {
       _pingSentAt = DateTime.now();
-      _channel!.sink.add(jsonEncode({
-        'type': 'PING',
-        'client_timestamp': _pingSentAt!.toUtc().toIso8601String(),
-      }));
+      _channel!.sink.add(
+        jsonEncode({
+          'type': 'PING',
+          'client_timestamp': _pingSentAt!.toUtc().toIso8601String(),
+        }),
+      );
     } catch (_) {}
   }
 
@@ -107,14 +167,17 @@ class DriverWsService {
   }
 
   void _cleanupSocketOnly() {
+    _ackTimer?.cancel();
+    _acknowledged = false;
     _pingTimer?.cancel();
     _pingTimer = null;
+    final channel = _channel;
+    _channel = null;
     _sub?.cancel();
     _sub = null;
     try {
-      _channel?.sink.close();
+      channel?.sink.close();
     } catch (_) {}
-    _channel = null;
   }
 
   void disconnect() {
@@ -128,6 +191,7 @@ class DriverWsService {
 
   void dispose() {
     disconnect();
+    _credential = null;
     _eventsController.close();
     _statusController.close();
     _latencyController.close();

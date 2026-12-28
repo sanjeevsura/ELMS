@@ -17,7 +17,7 @@ from app.services.guidance_service import active_mission_ids, publish_vehicle_gu
 from app.services.mission_lock import mission_state_lock
 from app.security import auth_enabled
 from app.services.vehicle_service import public_vehicle, vehicle_service
-from app.utils.time_utils import utc_iso
+from app.utils.time_utils import accepted_telemetry_time, utc_iso, utc_now
 from app.websocket_manager import ws_manager
 
 
@@ -30,7 +30,9 @@ class EmergencyService:
 
     async def _start_emergency(self, req: EmergencyStartRequest) -> Dict[str, Any]:
         db = db_manager.require_db()
-        now = utc_iso()
+        received_at = utc_now()
+        now = utc_iso(received_at)
+        observed_at = utc_iso(accepted_telemetry_time(req.client_timestamp, received_at))
 
         existing = await db.emergencies.find_one({"emergency_id": req.emergency_id})
         if existing and existing.get("status") == EmergencyStatus.ACTIVE.value:
@@ -83,7 +85,7 @@ class EmergencyService:
             "is_simulated": req.is_simulated,
             "updated_at": now,
             "last_calculation_at": now,
-            "location_observed_at": now,
+            "location_observed_at": observed_at,
         }
 
         if existing:
@@ -118,6 +120,7 @@ class EmergencyService:
             emergency_type=req.emergency_type,
             destination=req.destination,
             is_simulated=req.is_simulated,
+            client_timestamp=req.client_timestamp,
         )
         evaluation_result = await corridor_service._process_emergency_update(
             emergency_id=req.emergency_id,

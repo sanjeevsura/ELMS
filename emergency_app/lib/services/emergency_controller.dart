@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'server_endpoint.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -34,6 +36,14 @@ class EmergencyController extends ChangeNotifier {
 
   String _backendHost = defaultHost;
   String get backendHost => _backendHost;
+  bool get secureMode => ServerEndpoint.isSecure(_backendHost);
+  bool _paired = false;
+  bool get paired => _paired;
+  bool get secureReady =>
+      !secureMode || (_paired && _wsStatus == WsConnectionStatus.connected);
+  String get modeLabel => secureMode
+      ? (secureReady ? 'SECURE CONNECTION' : 'PAIR IN SETTINGS')
+      : 'PRIVATE DEMO · NOT FOR ROAD USE';
 
   WsConnectionStatus _wsStatus = WsConnectionStatus.disconnected;
   WsConnectionStatus get wsStatus => _wsStatus;
@@ -132,7 +142,12 @@ class EmergencyController extends ChangeNotifier {
 
   Future<void> initialize() async {
     final prefs = await SharedPreferences.getInstance();
-    _backendHost = prefs.getString(_prefHostKey) ?? defaultHost;
+    _backendHost =
+        normalizeHost(prefs.getString(_prefHostKey) ?? defaultHost) ??
+        defaultHost;
+    final id = prefs.getString('elms_emergency_vehicle_id');
+    if (id != null && ServerEndpoint.validId(id))
+      _corridor = _corridor.copyWith(emergencyId: id);
     final layerName = prefs.getString(_prefMapLayerKey);
     if (layerName != null) {
       for (final l in MapLayerStyle.values) {
@@ -145,6 +160,12 @@ class EmergencyController extends ChangeNotifier {
 
     _wsStatusSub = _ws.statusStream.listen((status) {
       _wsStatus = status;
+      if (_ws.failure != null) {
+        _errorMessage = _ws.failure;
+        _paired = false;
+        _api.setCredential(null, null);
+        _ws.setCredential(null, null);
+      }
       notifyListeners();
     });
     _wsLatencySub = _ws.latencyStream.listen((ms) {
@@ -153,7 +174,8 @@ class EmergencyController extends ChangeNotifier {
     });
     _wsEventsSub = _ws.events.listen(_handleWsEvent);
 
-    _ws.connect(_backendHost, vehicleId: _corridor.emergencyId);
+    if (!secureMode || _paired)
+      _ws.connect(_backendHost, vehicleId: _corridor.emergencyId);
     await refreshGpsStatus();
     notifyListeners();
   }
@@ -186,39 +208,64 @@ class EmergencyController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> updateBackendHost(String rawHost) async {
+  Future<void> updateBackendHost(
+    String rawHost, {
+    String? token,
+    String? vehicleId,
+  }) async {
+    if (_busy || _corridor.active)
+      throw StateError('Finish the current operation before changing pairing.');
     final normalized = normalizeHost(rawHost);
     if (normalized == null) {
       throw ArgumentError(
-        'Enter a valid host:port (e.g. 10.0.2.2:8000 or 192.168.1.50:8000)',
+        'Use HTTPS for secure pairing or a private IP for indoor demo.',
       );
     }
+    final secure = ServerEndpoint.isSecure(normalized);
+    final id = (vehicleId ?? _corridor.emergencyId).trim().toUpperCase();
+    if (!ServerEndpoint.validId(id))
+      throw ArgumentError('Enter a valid vehicle ID.');
+    final sameIdentity =
+        _backendHost == normalized && _corridor.emergencyId == id;
+    if (sameIdentity &&
+        (!secure || (secureReady && (token == null || token.isEmpty))))
+      return;
+    if (secure && (token == null || !ServerEndpoint.validToken(token))) {
+      throw ArgumentError('Enter the access token issued for this vehicle.');
+    }
+    if (secure) {
+      final health = await _api.testHealth(normalized);
+      if (!health.reachable ||
+          !health.dbConnected ||
+          !health.authenticationRequired) {
+        throw StateError(
+          'Secure server unavailable or authentication not enabled.',
+        );
+      }
+    }
+    _ws.disconnect();
+    _wsStatus = WsConnectionStatus.disconnected;
+    _api.setCredential(null, null);
+    _ws.setCredential(null, null);
+    _paired = false;
+    _errorMessage = null;
+    await _location.stopTracking();
+    _realGpsEnabled = false;
+    _corridor = CorridorState.initial().copyWith(emergencyId: id);
     _backendHost = normalized;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefHostKey, normalized);
-    _ws.connect(_backendHost, vehicleId: _corridor.emergencyId);
+    await prefs.setString('elms_emergency_vehicle_id', id);
+    if (secure) {
+      _api.setCredential(normalized, token);
+      _ws.setCredential(normalized, token);
+      _paired = true;
+    }
+    _ws.connect(_backendHost, vehicleId: id);
     notifyListeners();
   }
 
-  static String? normalizeHost(String input) {
-    var trimmed = input.trim();
-    if (trimmed.isEmpty) return null;
-    trimmed = trimmed.replaceFirst(
-      RegExp(r'^https?://', caseSensitive: false),
-      '',
-    );
-    trimmed = trimmed.replaceFirst(
-      RegExp(r'^wss?://', caseSensitive: false),
-      '',
-    );
-    if (trimmed.endsWith('/')) {
-      trimmed = trimmed.substring(0, trimmed.length - 1);
-    }
-    if (trimmed.contains('/') || trimmed.contains(' ')) return null;
-    final uri = Uri.tryParse('http://$trimmed');
-    if (uri == null || uri.host.isEmpty) return null;
-    return trimmed;
-  }
+  static String? normalizeHost(String input) => ServerEndpoint.normalize(input);
 
   Future<HealthCheckResult> testBackendConnection(String candidateHost) async {
     final normalized = normalizeHost(candidateHost);
@@ -250,6 +297,11 @@ class EmergencyController extends ChangeNotifier {
 
   Future<void> startMission() async {
     if (_busy || _corridor.active) return;
+    if (secureMode && (!secureReady || !_realGpsEnabled)) {
+      _errorMessage = 'Pair in Settings and enable live GPS before starting.';
+      notifyListeners();
+      return;
+    }
     _busy = true;
     _errorMessage = null;
     _missionEndedRecently = false;
@@ -261,6 +313,7 @@ class EmergencyController extends ChangeNotifier {
       var heading = _corridor.heading;
       var speed = _corridor.speedKmh;
 
+      DateTime? observedAt;
       if (_realGpsEnabled) {
         final pos = await _location.getCurrentPosition();
         if (pos != null) {
@@ -269,9 +322,16 @@ class EmergencyController extends ChangeNotifier {
           heading = pos.heading;
           speed = pos.speedKmh;
           _gpsAccuracyM = pos.accuracyM;
+          observedAt = pos.observedAt;
         }
       }
 
+      if (secureMode &&
+          (observedAt == null ||
+              DateTime.now().toUtc().difference(observedAt.toUtc()).inSeconds >
+                  10)) {
+        throw StateError('Waiting for a fresh GPS fix.');
+      }
       _calcTimeHistory.clear();
       _acknowledgedVehicleIds.clear();
       _resolvedObstructions = 0;
@@ -284,6 +344,7 @@ class EmergencyController extends ChangeNotifier {
         longitude: lon,
         heading: heading,
         speedKmh: speed,
+        observedAt: observedAt,
       );
       _startMissionClock();
       _applyCorridorResponse(
@@ -376,6 +437,11 @@ class EmergencyController extends ChangeNotifier {
   }
 
   Future<void> toggleSimulation(bool enabled) async {
+    if (secureMode) {
+      _errorMessage = 'Simulation is only available in private demo mode.';
+      notifyListeners();
+      return;
+    }
     if (_busy) return;
     _busy = true;
     _errorMessage = null;
@@ -459,6 +525,7 @@ class EmergencyController extends ChangeNotifier {
   void _handleWsEvent(Map<String, dynamic> msg) {
     final event = msg['event'] as String? ?? '';
     final payload = msg['payload'] as Map<String, dynamic>? ?? {};
+    if (secureMode && msg['emergency_id'] != _corridor.emergencyId) return;
 
     if (event == 'CORRIDOR_UPDATE') {
       final corridorJson = payload['corridor'] as Map<String, dynamic>?;
@@ -586,6 +653,7 @@ class EmergencyController extends ChangeNotifier {
     _wsStatusSub?.cancel();
     _wsLatencySub?.cancel();
     _location.stopTracking();
+    _api.setCredential(null, null);
     _ws.dispose();
     super.dispose();
   }

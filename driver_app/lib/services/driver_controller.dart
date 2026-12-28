@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'server_endpoint.dart';
+
 import 'package:flutter/widgets.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -45,6 +47,14 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
 
   String _backendHost = defaultHost;
   String get backendHost => _backendHost;
+  bool get secureMode => ServerEndpoint.isSecure(_backendHost);
+  bool _paired = false;
+  bool get paired => _paired;
+  bool get secureReady =>
+      !secureMode || (_paired && _wsStatus == DriverWsStatus.connected);
+  String get modeLabel => secureMode
+      ? (secureReady ? 'SECURE CONNECTION' : 'PAIR IN SETTINGS')
+      : 'PRIVATE DEMO · NOT FOR ROAD USE';
 
   DriverWsStatus _wsStatus = DriverWsStatus.disconnected;
   DriverWsStatus get wsStatus => _wsStatus;
@@ -80,7 +90,9 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> initialize() async {
     WidgetsBinding.instance.addObserver(this);
     final prefs = await SharedPreferences.getInstance();
-    _backendHost = prefs.getString(_prefHostKey) ?? defaultHost;
+    _backendHost =
+        normalizeHost(prefs.getString(_prefHostKey) ?? defaultHost) ??
+        defaultHost;
     final savedVehicleId = prefs.getString(_prefVehicleIdKey) ?? 'V102';
     _audioHaptic.soundEnabled = prefs.getBool(_prefSoundKey) ?? true;
     _audioHaptic.hapticsEnabled = prefs.getBool(_prefHapticsKey) ?? true;
@@ -131,6 +143,12 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
 
     _wsStatusSub = _ws.statusStream.listen((status) {
       _wsStatus = status;
+      if (_ws.failure != null) {
+        _errorMessage = _ws.failure;
+        _paired = false;
+        _api.setCredential(null, null);
+        _ws.setCredential(null, null);
+      }
       if (status != DriverWsStatus.connected) {
         _invalidateGuidance(
           'OFFLINE',
@@ -150,29 +168,12 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     });
     _wsEventsSub = _ws.events.listen(_handleWsEvent);
 
-    _ws.connect(_backendHost, vehicleId: _state.vehicleId);
+    if (!secureMode || _paired)
+      _ws.connect(_backendHost, vehicleId: _state.vehicleId);
     notifyListeners();
   }
 
-  static String? normalizeHost(String input) {
-    var trimmed = input.trim();
-    if (trimmed.isEmpty) return null;
-    trimmed = trimmed.replaceFirst(
-      RegExp(r'^https?://', caseSensitive: false),
-      '',
-    );
-    trimmed = trimmed.replaceFirst(
-      RegExp(r'^wss?://', caseSensitive: false),
-      '',
-    );
-    if (trimmed.endsWith('/')) {
-      trimmed = trimmed.substring(0, trimmed.length - 1);
-    }
-    if (trimmed.contains('/') || trimmed.contains(' ')) return null;
-    final uri = Uri.tryParse('http://$trimmed');
-    if (uri == null || uri.host.isEmpty) return null;
-    return trimmed;
-  }
+  static String? normalizeHost(String input) => ServerEndpoint.normalize(input);
 
   Future<DriverHealthResult> testBackendConnection(String rawHost) async {
     final normalized = normalizeHost(rawHost);
@@ -187,20 +188,68 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     return _api.testHealth(normalized);
   }
 
-  Future<void> updateBackendHost(String rawHost) async {
+  Future<void> updateBackendHost(
+    String rawHost, {
+    String? token,
+    String? vehicleId,
+  }) async {
+    if (_busy)
+      throw StateError('Finish the current operation before changing pairing.');
     final normalized = normalizeHost(rawHost);
     if (normalized == null) {
-      throw ArgumentError('Enter a valid host:port (e.g. 10.0.2.2:8000)');
+      throw ArgumentError(
+        'Use HTTPS for secure pairing or a private IP for indoor demo.',
+      );
     }
+    final secure = ServerEndpoint.isSecure(normalized);
+    final id = (vehicleId ?? _state.vehicleId).trim().toUpperCase();
+    if (!ServerEndpoint.validId(id))
+      throw ArgumentError('Enter a valid vehicle ID.');
+    final sameIdentity = _backendHost == normalized && _state.vehicleId == id;
+    if (sameIdentity &&
+        (!secure || (secureReady && (token == null || token.isEmpty))))
+      return;
+    if (secure && (token == null || !ServerEndpoint.validToken(token))) {
+      throw ArgumentError('Enter the access token issued for this vehicle.');
+    }
+    if (secure) {
+      final health = await _api.testHealth(normalized);
+      if (!health.reachable ||
+          !health.dbConnected ||
+          !health.authenticationRequired) {
+        throw StateError(
+          'Secure server unavailable or authentication not enabled.',
+        );
+      }
+    }
+    _ws.disconnect();
+    _wsStatus = DriverWsStatus.disconnected;
+    _api.setCredential(null, null);
+    _ws.setCredential(null, null);
+    _paired = false;
+    _errorMessage = null;
     _invalidateGuidance(
-      "UNAVAILABLE",
-      "Waiting for fresh guidance from this server.",
+      'UNAVAILABLE',
+      'Waiting for fresh guidance from this server.',
     );
     _lastGuidanceEventAt = null;
+    _state = _state.copyWith(vehicleId: id, registered: false);
+    if (!sameIdentity) {
+      _history = [];
+      await _persistHistory();
+    }
+    await _location.stopTracking();
+    _liveGpsEnabled = false;
     _backendHost = normalized;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefHostKey, normalized);
-    _ws.connect(_backendHost, vehicleId: _state.vehicleId);
+    await prefs.setString(_prefVehicleIdKey, id);
+    if (secure) {
+      _api.setCredential(normalized, token);
+      _ws.setCredential(normalized, token);
+      _paired = true;
+    }
+    _ws.connect(_backendHost, vehicleId: id);
     notifyListeners();
   }
 
@@ -223,12 +272,21 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> connectVehicle(String rawVehicleId) async {
     final vid = rawVehicleId.trim().toUpperCase();
-    if (vid.isEmpty) {
-      _errorMessage = 'Vehicle ID cannot be empty.';
+    if (!ServerEndpoint.validId(vid)) {
+      _errorMessage = 'Enter a valid vehicle ID.';
       notifyListeners();
       return;
     }
 
+    if (secureMode &&
+        (!secureReady ||
+            vid != _state.vehicleId ||
+            !_liveGpsEnabled ||
+            !_state.locationSharing)) {
+      _errorMessage = 'Pair this ID in Settings and enable live location before connecting.';
+      notifyListeners();
+      return;
+    }
     _busy = true;
     _errorMessage = null;
     notifyListeners();
@@ -256,6 +314,12 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
         } catch (_) {}
       }
 
+      if (secureMode &&
+          (observedAt == null ||
+              DateTime.now().toUtc().difference(observedAt.toUtc()).inSeconds >
+                  10)) {
+        throw StateError('Waiting for a fresh GPS fix.');
+      }
       await _api.registerVehicle(
         host: _backendHost,
         vehicleId: vid,
@@ -336,7 +400,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
             heading: sample.heading,
           );
           notifyListeners();
-          if (_state.registered) {
+          if (_state.registered && (!secureMode || _state.locationSharing)) {
             try {
               await _api.updateVehicleLocation(
                 host: _backendHost,
@@ -368,6 +432,17 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> toggleShareLocation(bool share) async {
+    if (secureMode) {
+      _state = _state.copyWith(locationSharing: share, registered: false);
+      _invalidateGuidance(
+        'UNAVAILABLE',
+        share
+            ? 'Connect again with a fresh location fix.'
+            : 'Location sharing paused. No live guidance.',
+      );
+      notifyListeners();
+      return;
+    }
     _state = _state.copyWith(locationSharing: share);
     _errorMessage = null;
     notifyListeners();
@@ -445,6 +520,8 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
 
     if (event == 'TARGETED_ALERT' || event == 'DRIVER_TELEMETRY_UPDATE') {
       if (msg['vehicle_id'] != _state.vehicleId) return;
+      if (secureMode && (payload['is_simulated'] == true || !_state.registered))
+        return;
       if (!_state.registered && payload['is_simulated'] != true) return;
       final eventAt = DateTime.tryParse(msg['timestamp']?.toString() ?? '');
       if (eventAt == null ||
@@ -491,7 +568,10 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
       final alertId = payload['alert_id'] as String?;
       final emergencyId = msg['emergency_id'] as String? ?? 'AMB001';
       final emgLocMap = payload['emergency_location'] as Map<String, dynamic>?;
-      final emgLatLng = emgLocMap != null
+      final multiple = payload['safety_status'] == 'MULTIPLE_EMERGENCIES';
+      final emgLatLng = multiple
+          ? null
+          : emgLocMap != null
           ? LatLng(
               (emgLocMap['latitude'] as num).toDouble(),
               (emgLocMap['longitude'] as num).toDouble(),
@@ -551,6 +631,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
             (payload['signed_lateral_offset_m'] as num?)?.toDouble() ?? 0.0,
         reason: payload['reason'] as String? ?? '',
         emergencyLocation: emgLatLng,
+        clearGeometry: multiple,
         emergencyHeading:
             (payload['emergency_heading'] as num?)?.toDouble() ??
             _state.emergencyHeading,
@@ -668,6 +749,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     _push.dispose();
     _location.stopTracking();
     _audioHaptic.dispose();
+    _api.setCredential(null, null);
     _ws.dispose();
     super.dispose();
   }

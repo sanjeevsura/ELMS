@@ -15,6 +15,10 @@ class DriverSettingsModal extends StatefulWidget {
 
 class _DriverSettingsModalState extends State<DriverSettingsModal> {
   late final TextEditingController _hostController;
+  late final TextEditingController _idController;
+  final _tokenController = TextEditingController();
+  late bool _secure;
+  bool _saving = false;
   late bool _sound;
   late bool _haptics;
   bool _testing = false;
@@ -24,7 +28,13 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
   @override
   void initState() {
     super.initState();
-    _hostController = TextEditingController(text: widget.controller.backendHost);
+    _hostController = TextEditingController(
+      text: widget.controller.backendHost,
+    );
+    _idController = TextEditingController(
+      text: widget.controller.state.vehicleId,
+    );
+    _secure = widget.controller.secureMode;
     _sound = widget.controller.soundEnabled;
     _haptics = widget.controller.hapticsEnabled;
   }
@@ -32,6 +42,8 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
   @override
   void dispose() {
     _hostController.dispose();
+    _idController.dispose();
+    _tokenController.dispose();
     super.dispose();
   }
 
@@ -40,7 +52,9 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
       _testing = true;
       _validationError = null;
     });
-    final res = await widget.controller.testBackendConnection(_hostController.text);
+    final res = await widget.controller.testBackendConnection(
+      _hostController.text,
+    );
     if (!mounted) return;
     setState(() {
       _testing = false;
@@ -49,12 +63,35 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
   }
 
   Future<void> _save() async {
+    if (_saving) return;
+    setState(() {
+      _saving = true;
+      _validationError = null;
+    });
     try {
-      await widget.controller.setAudioHapticSettings(sound: _sound, haptics: _haptics);
-      await widget.controller.updateBackendHost(_hostController.text);
+      final host = _hostController.text.trim();
+      if (_secure != host.startsWith('https://')) {
+        throw ArgumentError(
+          _secure
+              ? 'Enter an https:// server address.'
+              : 'Private demo requires a local host or IP.',
+        );
+      }
+      await widget.controller.updateBackendHost(
+        host,
+        token: _secure ? _tokenController.text.trim() : null,
+        vehicleId: _idController.text,
+      );
+      await widget.controller.setAudioHapticSettings(
+        sound: _sound,
+        haptics: _haptics,
+      );
+      _tokenController.clear();
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
-      setState(() => _validationError = e.toString());
+      if (mounted) setState(() => _validationError = e.toString());
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -84,47 +121,152 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
               ),
               const SizedBox(height: 6),
               const Text(
-                'Configure backend host (10.0.2.2:8000 for emulator or LAN IP for physical phone) and driver alert channels.',
-                style: TextStyle(color: DriverHudColors.textSecondary, fontSize: 12),
+                'Pair your vehicle and personalize alerts.',
+                style: TextStyle(
+                  color: DriverHudColors.textSecondary,
+                  fontSize: 12,
+                ),
               ),
               const SizedBox(height: 14),
+              SegmentedButton<bool>(
+                style: ButtonStyle(
+                  backgroundColor: WidgetStateProperty.resolveWith(
+                    (states) => states.contains(WidgetState.selected)
+                        ? DriverHudColors.indigo
+                        : DriverHudColors.surface,
+                  ),
+                  foregroundColor: WidgetStateProperty.resolveWith(
+                    (states) => states.contains(WidgetState.selected)
+                        ? Colors.white
+                        : DriverHudColors.textPrimary,
+                  ),
+                  side: const WidgetStatePropertyAll(
+                    BorderSide(color: DriverHudColors.border),
+                  ),
+                ),
+                segments: const [
+                  ButtonSegment(
+                    value: true,
+                    label: Text('Secure'),
+                    icon: Icon(Icons.lock_outline),
+                  ),
+                  ButtonSegment(
+                    value: false,
+                    label: Text('Demo'),
+                    icon: Icon(Icons.science_outlined),
+                  ),
+                ],
+                selected: {_secure},
+                onSelectionChanged: _saving
+                    ? null
+                    : (value) => setState(() {
+                        _secure = value.first;
+                        _tokenController.clear();
+                        _testResult = null;
+                        _validationError = null;
+                      }),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _secure
+                    ? 'Enter your assigned vehicle ID and access token. The token stays in memory only.'
+                    : 'Indoor testing only. Never use demo guidance on public roads.',
+                style: const TextStyle(fontSize: 12),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _idController,
+                decoration: InputDecoration(
+                  labelText: 'Vehicle ID',
+                  prefixIcon: const Icon(Icons.directions_car_outlined),
+                  filled: true,
+                  fillColor: DriverHudColors.background,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                textCapitalization: TextCapitalization.characters,
+              ),
+              if (_secure) ...[
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _tokenController,
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: InputDecoration(
+                    labelText: 'Vehicle access token',
+                    prefixIcon: const Icon(Icons.vpn_key_outlined),
+                    filled: true,
+                    fillColor: DriverHudColors.background,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
               TextField(
                 controller: _hostController,
-                style: const TextStyle(color: DriverHudColors.textPrimary, fontSize: 14),
+                style: const TextStyle(
+                  color: DriverHudColors.textPrimary,
+                  fontSize: 14,
+                ),
                 decoration: InputDecoration(
-                  labelText: 'Backend Host : Port',
-                  labelStyle: const TextStyle(color: DriverHudColors.textSecondary),
+                  labelText: 'Server address',
+                  labelStyle: const TextStyle(
+                    color: DriverHudColors.textSecondary,
+                  ),
                   errorText: _validationError,
                   filled: true,
                   fillColor: DriverHudColors.background,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                 ),
               ),
               const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                children: [
-                  ActionChip(
-                    label: const Text('Emulator (10.0.2.2:8000)', style: TextStyle(fontSize: 11)),
-                    onPressed: () => _hostController.text = '10.0.2.2:8000',
-                  ),
-                  ActionChip(
-                    label: const Text('Localhost (127.0.0.1:8000)', style: TextStyle(fontSize: 11)),
-                    onPressed: () => _hostController.text = '127.0.0.1:8000',
-                  ),
-                ],
-              ),
+              if (!_secure)
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ActionChip(
+                      label: const Text(
+                        'Emulator (10.0.2.2:8000)',
+                        style: TextStyle(fontSize: 11),
+                      ),
+                      onPressed: _secure
+                          ? null
+                          : () => _hostController.text = '10.0.2.2:8000',
+                    ),
+                    ActionChip(
+                      label: const Text(
+                        'Localhost (127.0.0.1:8000)',
+                        style: TextStyle(fontSize: 11),
+                      ),
+                      onPressed: _secure
+                          ? null
+                          : () => _hostController.text = '127.0.0.1:8000',
+                    ),
+                  ],
+                ),
               const SizedBox(height: 10),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Voice Alerts (TTS)', style: TextStyle(fontSize: 13)),
+                title: const Text(
+                  'Voice Alerts (TTS)',
+                  style: TextStyle(fontSize: 13),
+                ),
                 value: _sound,
                 activeTrackColor: DriverHudColors.emerald,
                 onChanged: (v) => setState(() => _sound = v),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Haptic Vibration Alerts', style: TextStyle(fontSize: 13)),
+                title: const Text(
+                  'Haptic Vibration Alerts',
+                  style: TextStyle(fontSize: 13),
+                ),
                 value: _haptics,
                 activeTrackColor: DriverHudColors.emerald,
                 onChanged: (v) => setState(() => _haptics = v),
@@ -134,21 +276,26 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: (_testResult!.reachable && _testResult!.dbConnected
-                            ? DriverHudColors.emerald
-                            : DriverHudColors.crimson)
-                        .withValues(alpha: 0.14),
+                    color:
+                        (_testResult!.reachable && _testResult!.dbConnected
+                                ? DriverHudColors.emerald
+                                : DriverHudColors.crimson)
+                            .withValues(alpha: 0.14),
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
-                      color: (_testResult!.reachable && _testResult!.dbConnected
-                              ? DriverHudColors.emerald
-                              : DriverHudColors.crimson)
-                          .withValues(alpha: 0.5),
+                      color:
+                          (_testResult!.reachable && _testResult!.dbConnected
+                                  ? DriverHudColors.emerald
+                                  : DriverHudColors.crimson)
+                              .withValues(alpha: 0.5),
                     ),
                   ),
                   child: Text(
                     _testResult!.message,
-                    style: const TextStyle(color: DriverHudColors.textPrimary, fontSize: 12),
+                    style: const TextStyle(
+                      color: DriverHudColors.textPrimary,
+                      fontSize: 12,
+                    ),
                   ),
                 ),
               ],
@@ -172,7 +319,7 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
                       backgroundColor: DriverHudColors.indigo,
                       foregroundColor: Colors.white,
                     ),
-                    onPressed: _save,
+                    onPressed: _saving ? null : _save,
                     child: const Text('SAVE'),
                   ),
                 ],

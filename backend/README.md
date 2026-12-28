@@ -67,4 +67,10 @@ Send an HTTP `Authorization: Bearer <token>` header. Driver tokens can only regi
 
 For a native WS client, pass the same Authorization header to `/ws/driver/{vehicle_id}` or `/ws/emergency/{emergency_id}`. Browser-compatible clients may send a first `{"type":"AUTH","token":"<token>"}` message within five seconds of upgrade, **before** receiving a connection acknowledgment or any telemetry. The `/ws/live` observer is operator-only. In authenticated mode, mission lifecycle events are scoped to the owning command/operator and affected drivers rather than global driver broadcasts.
 
-Important: this is the first backend staging authentication layer, not a production deployment. The existing Flutter clients still use the legacy development protocol; secure device enrollment/storage and HTTPS/WSS client transport are pending. Secure credentials must be provisioned before enabling this mode for a paired client. Actual Android/device, real MongoDB, real push receipt, and field testing remain pending.
+### Pairing the Flutter clients
+
+Open Settings in either app, choose **Secure**, enter the HTTPS server URL, assigned role-specific vehicle ID, and its issued token. Save & connect, then wait for the secure connection indicator and enable live GPS. On the driver app, connect the paired ID; on the emergency app, choose a mission type and activate only after the live GPS fix. The token is memory-only; re-enter it after process restart. The public health check confirms server availability and whether authentication is required, not token validity. A matched WebSocket acknowledgment confirms the authenticated role and identity.
+
+For indoor demonstration only, choose **Demo** and use a private network/loopback address. No real credentials are sent to demo servers. Do not expose a development backend publicly or operate demo guidance on a road.
+
+Important: this is an authenticated staging candidate, not a production deployment. Secure persistent credential storage, operational opt-out/revocation, actual Android/device tests, a properly configured TLS endpoint, real MongoDB, real push receipt, and field testing are still pending.
