@@ -28,6 +28,9 @@ class VehicleService:
     async def register_vehicle(self, req: VehicleRegisterRequest) -> Dict[str, Any]:
         db = db_manager.require_db()
         now = utc_iso()
+        existing = await db.vehicles.find_one({"vehicle_id": req.vehicle_id})
+        if existing and bool(existing.get("is_simulated", False)) != req.is_simulated:
+            raise ValueError("Vehicle ID belongs to a different operating mode. Use an isolated simulation database.")
         engine.gps_filter.reset(req.vehicle_id)
         s_lat, s_lon = engine.gps_filter.update(
             req.vehicle_id, req.latitude, req.longitude, bypass_jump_check=True
@@ -50,7 +53,6 @@ class VehicleService:
             "updated_at": now,
         }
 
-        existing = await db.vehicles.find_one({"vehicle_id": req.vehicle_id})
         if existing:
             await db.vehicles.update_one(
                 {"vehicle_id": req.vehicle_id},
@@ -78,6 +80,8 @@ class VehicleService:
         existing = await db.vehicles.find_one({"vehicle_id": vehicle_id})
         if not existing:
             raise KeyError(f"Vehicle '{vehicle_id}' is not registered.")
+        if bool(existing.get("is_simulated", False)) != req.is_simulated:
+            raise ValueError("Vehicle update does not match the registered operating mode.")
 
         s_lat, s_lon = engine.gps_filter.update(
             vehicle_id,
@@ -130,14 +134,19 @@ class VehicleService:
         longitude: float,
         radius_m: float = 1000.0,
         limit: int = 100,
+        is_simulated: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
         """Query nearby vehicles using MongoDB 2dsphere geospatial index."""
         db = db_manager.require_db()
 
         docs: List[Dict[str, Any]] = []
+        mode_filter: Dict[str, Any] = {}
+        if is_simulated is not None:
+            mode_filter = {"is_simulated": True} if is_simulated else {"is_simulated": {"$ne": True}}
         try:
             cursor = db.vehicles.find(
                 {
+                    **mode_filter,
                     "location": {
                         "$nearSphere": {
                             "$geometry": {
@@ -153,7 +162,7 @@ class VehicleService:
             docs = await cursor.to_list(length=limit)
         except Exception:
             # Fallback for mock drivers that do not implement $nearSphere
-            all_docs = await db.vehicles.find({}, {"_id": 0}).to_list(length=500)
+            all_docs = await db.vehicles.find(mode_filter, {"_id": 0}).to_list(length=500)
             for d in all_docs:
                 coords = d.get("location", {}).get("coordinates")
                 if coords and len(coords) == 2:

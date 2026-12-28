@@ -53,6 +53,8 @@ class CorridorService:
             raise KeyError(f"Emergency '{emergency_id}' not found. Start mission first.")
         if emergency_doc.get("status") != EmergencyStatus.ACTIVE.value:
             raise ValueError(f"Emergency '{emergency_id}' is not ACTIVE.")
+        if bool(emergency_doc.get("is_simulated", False)) != req.is_simulated:
+            raise ValueError("Emergency update does not match the mission operating mode.")
 
         emg_type = req.emergency_type or EmergencyType(emergency_doc.get("emergency_type", "AMBULANCE"))
         destination = req.destination
@@ -80,6 +82,7 @@ class CorridorService:
             longitude=corridor.smoothed_location.longitude,
             radius_m=1000.0,
             limit=200,
+            is_simulated=req.is_simulated,
         )
 
         vehicle_inputs: List[VehicleInput] = []

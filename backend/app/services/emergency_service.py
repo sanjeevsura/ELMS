@@ -29,6 +29,11 @@ class EmergencyService:
         if existing and existing.get("status") == EmergencyStatus.ACTIVE.value:
             # Prevent silent duplicate start; return clear conflict indicator or idempotent info
             raise ValueError(f"Emergency mission '{req.emergency_id}' is already ACTIVE.")
+        if existing and bool(existing.get("is_simulated", False)) != req.is_simulated:
+            raise ValueError("Emergency ID belongs to a different operating mode. Use an isolated database.")
+        opposite_mode = {"is_simulated": {"$ne": True}} if req.is_simulated else {"is_simulated": True}
+        if await db.emergencies.find_one({"status": EmergencyStatus.ACTIVE.value, **opposite_mode}):
+            raise ValueError("Live and simulation missions cannot run together in the same backend.")
 
         engine.gps_filter.reset(req.emergency_id)
         corridor = engine.predict_corridor(
@@ -81,8 +86,9 @@ class EmergencyService:
             await db.emergencies.insert_one(doc)
 
         # Reset vehicle alert states on fresh emergency start
+        mode_filter = {"is_simulated": True} if req.is_simulated else {"is_simulated": {"$ne": True}}
         await db.vehicles.update_many(
-            {},
+            mode_filter,
             {"$set": {"last_dispatched_action": ActionType.NO_ALERT.value, "updated_at": now}},
         )
 
@@ -141,8 +147,9 @@ class EmergencyService:
                 }
             },
         )
+        mode_filter = {"is_simulated": True} if existing.get("is_simulated") else {"is_simulated": {"$ne": True}}
         await db.vehicles.update_many(
-            {},
+            mode_filter,
             {"$set": {"last_dispatched_action": ActionType.NO_ALERT.value, "updated_at": now}},
         )
         engine.gps_filter.reset(emergency_id)
@@ -175,6 +182,7 @@ class EmergencyService:
             latitude=float(coords[1]),
             longitude=float(coords[0]),
             radius_m=500.0,
+            is_simulated=bool(doc.get("is_simulated", False)),
         )
 
         return {

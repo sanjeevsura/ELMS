@@ -144,6 +144,10 @@ flutter run
 
 ---
 
+## Operating modes and simulation safety
+
+Use a dedicated demo MongoDB database (`DATABASE_NAME` in the backend environment) for simulation. Live and simulated missions cannot run together in one backend. Simulation will reject a launch if its emergency ID or canonical demo vehicle IDs (`V101`–`V104`) already belong to real records; it will not silently overwrite or stop them. Updates must match their registered mode, and corridor scoring only considers vehicles in that mode. The mode guard is not a substitute for authentication or a complete multi-mission arbitration system. Use only isolated, authorized test environments.
+
 ## Research Evaluation & Known Limitations
 
 - **Broadcast Baseline:** Defined fairly as the count of participating vehicles within $D_{\text{score}} = 500\text{m}$ per evaluation cycle. Targeted alerts exclude opposite-direction and clear out-of-corridor vehicles, and action deduplication suppresses redundant repeats.

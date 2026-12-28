@@ -92,6 +92,17 @@ class SimulationController:
                 "Stop the active simulation before spawning another."
             )
 
+        # Fail before mutating controller state or database records if the standard
+        # demo IDs are already associated with real vehicles or a live mission.
+        db = db_manager.require_db()
+        live = {"is_simulated": {"$ne": True}}
+        if await db.emergencies.find_one({"status": "ACTIVE", **live}):
+            raise ValueError("Stop the live mission before running a simulation in this backend.")
+        if await db.emergencies.find_one({"emergency_id": req.emergency_id, **live}):
+            raise ValueError("Simulation emergency ID belongs to a real mission. Use an isolated demo database.")
+        if await db.vehicles.find_one({"vehicle_id": {"$in": ["V101", "V102", "V103", "V104"]}, **live}):
+            raise ValueError("Simulation vehicle IDs are registered as real vehicles. Use an isolated demo database.")
+
         settings = get_settings()
         seed = req.seed if req.seed is not None else settings.SIMULATION_SEED
         self._rng = random.Random(seed)
@@ -114,10 +125,9 @@ class SimulationController:
             self._emg_lat, self._emg_lon, self._emg_heading, 2500.0
         )
 
-        # Ensure any previous emergency mission with same ID is cleanly stopped first
-        db = db_manager.require_db()
+        # Only an existing simulated mission may be stopped by the simulator.
         existing_emg = await db.emergencies.find_one({"emergency_id": req.emergency_id})
-        if existing_emg and existing_emg.get("status") == "ACTIVE":
+        if existing_emg and existing_emg.get("status") == "ACTIVE" and existing_emg.get("is_simulated"):
             await emergency_service.stop_emergency(req.emergency_id)
 
         # Deterministic placement of the 4 canonical scenario vehicles relative to origin
@@ -388,7 +398,7 @@ class SimulationController:
 
         if emg_id and db_manager.connected and db_manager.db is not None:
             emg_doc = await db_manager.db.emergencies.find_one({"emergency_id": emg_id})
-            if emg_doc and emg_doc.get("status") == "ACTIVE":
+            if emg_doc and emg_doc.get("status") == "ACTIVE" and emg_doc.get("is_simulated"):
                 await emergency_service.stop_emergency(emg_id)
 
         if emg_id:

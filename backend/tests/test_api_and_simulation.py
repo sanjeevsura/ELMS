@@ -384,3 +384,62 @@ async def test_vehicle_tokens_are_not_exposed_by_public_response_payloads(isolat
         assert 'synthetic-test-token' not in corridor.text
         stored = await isolated_db.db.vehicles.find_one({'vehicle_id': 'TOKEN_TEST'})
         assert stored['fcm_token'] == 'synthetic-test-token'
+
+
+@pytest.mark.asyncio
+async def test_simulation_cannot_overwrite_live_mission_or_vehicle(isolated_db):
+    with TestClient(app) as client:
+        real_position = {"latitude": 12.9716, "longitude": 77.5946}
+        assert client.post("/api/vehicles/register", json={
+            "vehicle_id": "V102", **real_position, "fcm_token": "test-live-token",
+        }).status_code == 200
+        assert client.post("/api/emergency/start", json={
+            "emergency_id": "AMB001", **real_position, "heading": 90.0,
+        }).status_code == 200
+        rejected = client.post("/api/sim/scenario", json={"emergency_id": "AMB001"})
+        assert rejected.status_code == 409
+        assert (await isolated_db.db.emergencies.find_one({"emergency_id": "AMB001"}))["status"] == "ACTIVE"
+        real_vehicle = await isolated_db.db.vehicles.find_one({"vehicle_id": "V102"})
+        assert real_vehicle["is_simulated"] is False
+        assert real_vehicle["fcm_token"] == "test-live-token"
+        assert client.post("/api/emergency/stop", json={"emergency_id": "AMB001"}).status_code == 200
+        # Even after mission stop the canonical live vehicle cannot be overwritten.
+        assert client.post("/api/sim/scenario", json={"emergency_id": "SIM_TEST"}).status_code == 409
+        assert client.post("/api/vehicles/register", json={
+            "vehicle_id": "V102", **real_position, "is_simulated": True,
+        }).status_code == 400
+        assert client.post("/api/vehicles/V102/location", json={
+            **real_position, "is_simulated": True,
+        }).status_code == 400
+        assert (await isolated_db.db.vehicles.find_one({"vehicle_id": "V102"}))["is_simulated"] is False
+
+
+@pytest.mark.asyncio
+async def test_simulation_scoring_and_cleanup_exclude_real_vehicles(isolated_db):
+    with TestClient(app) as client:
+        lat, lon = destination_point(12.9716, 77.5946, 90.0, 80.0)
+        assert client.post("/api/vehicles/register", json={
+            "vehicle_id": "REAL_OUTSIDE_DEMO", "latitude": lat, "longitude": lon,
+            "heading": 90.0, "speed_kmh": 30.0,
+        }).status_code == 200
+        # Deliberately retain a distinct real-only state; simulation must never reset it.
+        await isolated_db.db.vehicles.update_one({"vehicle_id": "REAL_OUTSIDE_DEMO"}, {
+            "$set": {"last_dispatched_action": "GENERAL_WARNING"},
+        })
+        sim = client.post("/api/sim/scenario", json={"emergency_id": "SIM_MISSION", "auto_drive": False})
+        assert sim.status_code == 200
+        assert {e["vehicle_id"] for e in sim.json()["initial_evaluation"]} == {"V101", "V102", "V103", "V104"}
+        result = client.get("/api/emergency/SIM_MISSION/corridor")
+        assert "REAL_OUTSIDE_DEMO" not in {v["vehicle_id"] for v in result.json()["nearby_vehicles"]}
+        live = client.post("/api/emergency/start", json={
+            "emergency_id": "REAL_MISSION", "latitude": 12.9716, "longitude": 77.5946,
+            "heading": 90.0,
+        })
+        assert live.status_code == 409
+        assert client.post("/api/emergency/SIM_MISSION/update", json={
+            "latitude": 12.9716, "longitude": 77.5946, "heading": 90.0,
+        }).status_code == 400
+        assert client.post("/api/sim/stop").status_code == 200
+        real = await isolated_db.db.vehicles.find_one({"vehicle_id": "REAL_OUTSIDE_DEMO"})
+        assert real["last_dispatched_action"] == "GENERAL_WARNING"
+        assert real["is_simulated"] is False
