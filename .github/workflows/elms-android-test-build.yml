@@ -131,13 +131,36 @@ jobs:
           AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
           echo no | "$AVDMANAGER" create avd --force --name ELMS_Smoke --package "system-images;android-34;google_apis;x86_64" --device pixel_6
           if [ -c /dev/kvm ] && [ ! -w /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
-          "$SDK_ROOT/emulator/emulator" -avd ELMS_Smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          timeout 300 "$SDK_ROOT/platform-tools/adb" wait-for-device
-          for i in $(seq 1 120); do
-            if [ "$("$SDK_ROOT/platform-tools/adb" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+          mkdir -p emulator-evidence
+          EMULATOR="$SDK_ROOT/emulator/emulator"
+          ADB="$SDK_ROOT/platform-tools/adb"
+          "$EMULATOR" -version
+          "$EMULATOR" -accel-check || true
+          ls -l /dev/kvm || true
+          "$ADB" start-server
+          "$EMULATOR" -avd ELMS_Smoke -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -camera-front none -camera-back none -memory 2048 -cores 2 -verbose > emulator-evidence/emulator-boot.log 2>&1 &
+          EMU_PID=$!
+          # Check liveness and print actual boot diagnostics rather than hiding
+          # an early emulator crash behind a five-minute adb timeout.
+          BOOTED=false
+          for i in $(seq 1 180); do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then
+              tail -n 100 emulator-evidence/emulator-boot.log
+              echo "::error::Emulator process exited before boot"
+              exit 1
+            fi
+            if [ "$(timeout 5 "$ADB" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then
+              BOOTED=true
+              break
+            fi
             sleep 2
           done
-          test "$("$SDK_ROOT/platform-tools/adb" shell getprop sys.boot_completed | tr -d '\r')" = 1
+          if [ "$BOOTED" != true ]; then
+            "$ADB" devices -l
+            tail -n 100 emulator-evidence/emulator-boot.log
+            echo "::error::Emulator did not boot; APK launch was not attempted"
+            exit 1
+          fi
           "$SDK_ROOT/platform-tools/adb" shell input keyevent 82
       - name: Exercise actual universal APKs without a server
         run: python3 tools/android_apk_smoke.py --artifacts apk-artifacts --output emulator-evidence
