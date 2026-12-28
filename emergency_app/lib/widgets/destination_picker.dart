@@ -228,7 +228,7 @@ class _DestinationPickerState extends State<DestinationPicker> {
         _loading = false;
         _message = hospitals.isEmpty
             ? 'No named mapped hospitals within 50 km of this point. The directory is incomplete; check a current map or dispatch.'
-            : 'Mapped hospitals near ${_pin != null ? "selected point" : "current GPS"} · straight-line distance only.';
+            : 'Mapped hospitals near ${_pin != null ? (_selectedName ?? "selected point") : "current GPS"} · straight-line distance only.';
       });
     } catch (_) {
       if (mounted && generation == _generation)
@@ -333,6 +333,14 @@ class _DestinationPickerState extends State<DestinationPicker> {
                   hintText: 'Type town, village or hospital',
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(16),
+                    borderSide: const BorderSide(color: HudColors.border),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: const BorderSide(
+                      color: HudColors.cyan,
+                      width: 2,
+                    ),
                   ),
                 ),
               ),
@@ -342,6 +350,10 @@ class _DestinationPickerState extends State<DestinationPicker> {
                 runSpacing: 6,
                 children: [
                   FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: HudColors.cyan,
+                      foregroundColor: Colors.white,
+                    ),
                     onPressed: _loading && _nearbyMode ? null : _showHospitals,
                     icon: const Icon(Icons.local_hospital_outlined),
                     label: const Text('Nearby hospitals'),
@@ -359,6 +371,9 @@ class _DestinationPickerState extends State<DestinationPicker> {
                       label: const Text('Use GPS'),
                     ),
                   TextButton.icon(
+                    style: TextButton.styleFrom(
+                      foregroundColor: HudColors.cyan,
+                    ),
                     onPressed: _openMaps,
                     icon: const Icon(Icons.open_in_new),
                     label: const Text('Google Maps'),
@@ -381,8 +396,26 @@ class _DestinationPickerState extends State<DestinationPicker> {
                     ),
                   ),
                 ),
+              if (_selectedName != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Text(
+                    'Selected: $_selectedName',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      color: HudColors.cyan,
+                    ),
+                  ),
+                ),
               for (final place in _matches)
                 Card(
+                  elevation: 0,
+                  surfaceTintColor: Colors.transparent,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: const BorderSide(color: HudColors.border),
+                  ),
+
                   margin: const EdgeInsets.only(bottom: 5),
                   color: _pin == place.point
                       ? HudColors.cyanContainer
@@ -428,17 +461,6 @@ class _DestinationPickerState extends State<DestinationPicker> {
                     style: const TextStyle(
                       fontSize: 10,
                       color: HudColors.textSecondary,
-                    ),
-                  ),
-                ),
-              if (_selectedName != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(
-                    'Selected: $_selectedName',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      color: HudColors.cyan,
                     ),
                   ),
                 ),
@@ -580,10 +602,15 @@ class _DestinationPickerState extends State<DestinationPicker> {
       ),
       actions: [
         TextButton(
+          style: TextButton.styleFrom(foregroundColor: HudColors.textSecondary),
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
         FilledButton.icon(
+          style: FilledButton.styleFrom(
+            backgroundColor: HudColors.cyan,
+            foregroundColor: Colors.white,
+          ),
           onPressed: _pin == null ? null : () => Navigator.pop(context, _pin),
           icon: const Icon(Icons.check_rounded),
           label: Text(widget.browseOnly ? 'Show on map' : 'Set destination'),

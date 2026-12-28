@@ -243,6 +243,10 @@ class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: FilledButton.tonalIcon(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: HudColors.cyan,
+                                    foregroundColor: Colors.white,
+                                  ),
                                   onPressed: () => _openPlaces(nearby: true),
                                   icon: const Icon(
                                     Icons.local_hospital_outlined,

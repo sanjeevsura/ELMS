@@ -202,6 +202,10 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: HudColors.cyan,
+                          foregroundColor: Colors.white,
+                        ),
                         onPressed: _submitting ? null : _chooseDestination,
                         icon: const Icon(Icons.search),
                         label: const Text('Search place or nearby hospital'),
