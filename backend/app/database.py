@@ -8,6 +8,7 @@ Collections:
 - metrics
 - acknowledgements
 - simulation_runs
+- guidance_decisions
 """
 
 from __future__ import annotations
@@ -85,6 +86,9 @@ class DatabaseManager:
         await self.db.vehicles.create_index([("vehicle_id", ASCENDING)], unique=True, name="vehicles_id_unique")
         await self.db.vehicles.create_index([("last_seen", DESCENDING)], name="vehicles_last_seen")
         await self.db.vehicles.create_index([("is_simulated", ASCENDING)], name="vehicles_is_simulated")
+
+        await self.db.guidance_decisions.create_index([("vehicle_id", ASCENDING), ("emergency_id", ASCENDING)], unique=True, name="guidance_vehicle_mission")
+        await self.db.guidance_decisions.create_index([("emergency_id", ASCENDING), ("valid_until", ASCENDING)], name="guidance_mission_expiry")
 
         await self.db.alerts.create_index([("alert_id", ASCENDING)], unique=True, name="alerts_id_unique")
         await self.db.alerts.create_index([("vehicle_id", ASCENDING), ("created_at", DESCENDING)], name="alerts_vehicle_created")

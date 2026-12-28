@@ -11,6 +11,7 @@ from app.database import db_manager
 from app.engine import engine
 from app.models import ActionType, VehicleLocationUpdateRequest, VehicleRegisterRequest
 from app.utils.geo_utils import haversine_distance_m
+from app.services.mission_lock import mission_state_lock
 from app.utils.time_utils import accepted_telemetry_time, utc_iso, utc_now
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,10 @@ class VehicleService:
     """Handles vehicle lifecycle and geospatial queries in MongoDB."""
 
     async def register_vehicle(self, req: VehicleRegisterRequest) -> Dict[str, Any]:
+        async with mission_state_lock():
+            return await self._register_vehicle(req)
+
+    async def _register_vehicle(self, req: VehicleRegisterRequest) -> Dict[str, Any]:
         db = db_manager.require_db()
         received_at = utc_now()
         now = utc_iso(received_at)
@@ -53,6 +58,7 @@ class VehicleService:
             "location_sharing": req.location_sharing,
             "last_dispatched_action": ActionType.NO_ALERT.value,
             "guidance_emergency_id": None,
+            "guidance_emergency_ids": [],
             "guidance_valid_until": None,
             "guidance_alert_id": None,
             "is_simulated": req.is_simulated,
@@ -72,6 +78,7 @@ class VehicleService:
             await db.vehicles.insert_one(doc)
             created_at = now
 
+        await db.guidance_decisions.delete_many({"vehicle_id": req.vehicle_id})
         doc["created_at"] = created_at
         doc.pop("_id", None)
         return doc

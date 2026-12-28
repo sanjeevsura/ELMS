@@ -13,6 +13,8 @@ from app.models import (
     EmergencyUpdateRequest,
 )
 from app.services.corridor_service import corridor_service
+from app.services.guidance_service import active_mission_ids, publish_vehicle_guidance
+from app.services.mission_lock import mission_state_lock
 from app.services.vehicle_service import public_vehicle, vehicle_service
 from app.utils.time_utils import utc_iso
 from app.websocket_manager import ws_manager
@@ -22,6 +24,10 @@ class EmergencyService:
     """Manages active emergency missions in MongoDB and broadcasts lifecycle events."""
 
     async def start_emergency(self, req: EmergencyStartRequest) -> Dict[str, Any]:
+        async with mission_state_lock():
+            return await self._start_emergency(req)
+
+    async def _start_emergency(self, req: EmergencyStartRequest) -> Dict[str, Any]:
         db = db_manager.require_db()
         now = utc_iso()
 
@@ -86,18 +92,9 @@ class EmergencyService:
             doc["created_at"] = now
             await db.emergencies.insert_one(doc)
 
-        # Reset vehicle alert states on fresh emergency start
-        mode_filter = {"is_simulated": True} if req.is_simulated else {"is_simulated": {"$ne": True}}
-        await db.vehicles.update_many(
-            mode_filter,
-            {"$set": {
-                "last_dispatched_action": ActionType.NO_ALERT.value,
-                "guidance_emergency_id": None,
-                "guidance_valid_until": None,
-                "guidance_alert_id": None,
-                "updated_at": now,
-            }},
-        )
+        # Reset only this mission's cached decisions on restart; never reset
+        # unrelated emergency guidance or mark positions fresh.
+        await db.guidance_decisions.delete_many({"emergency_id": req.emergency_id})
 
         start_event = ws_manager.build_event(
             event="MISSION_STARTED",
@@ -121,7 +118,7 @@ class EmergencyService:
             destination=req.destination,
             is_simulated=req.is_simulated,
         )
-        evaluation_result = await corridor_service.process_emergency_update(
+        evaluation_result = await corridor_service._process_emergency_update(
             emergency_id=req.emergency_id,
             req=update_req,
             bypass_jump_check=True,
@@ -136,6 +133,10 @@ class EmergencyService:
         }
 
     async def stop_emergency(self, emergency_id: str) -> Dict[str, Any]:
+        async with mission_state_lock():
+            return await self._stop_emergency(emergency_id)
+
+    async def _stop_emergency(self, emergency_id: str) -> Dict[str, Any]:
         db = db_manager.require_db()
         now = utc_iso()
 
@@ -154,11 +155,9 @@ class EmergencyService:
                 }
             },
         )
-        mode_filter = {"is_simulated": True} if existing.get("is_simulated") else {"is_simulated": {"$ne": True}}
-        await db.vehicles.update_many(
-            mode_filter,
-            {"$set": {"last_dispatched_action": ActionType.NO_ALERT.value, "updated_at": now}},
-        )
+        affected = await db.guidance_decisions.find({"emergency_id": emergency_id}, {"vehicle_id": 1}).to_list(length=None)
+        affected_ids = {d["vehicle_id"] for d in affected}
+        await db.guidance_decisions.delete_many({"emergency_id": emergency_id})
         engine.gps_filter.reset(emergency_id)
 
         stop_event = ws_manager.build_event(
@@ -171,6 +170,20 @@ class EmergencyService:
             },
         )
         await ws_manager.broadcast_all(stop_event)
+        remaining = await active_mission_ids(db, bool(existing.get("is_simulated", False)))
+        # Refresh other still-valid decisions for impacted drivers; only clear
+        # a vehicle whose displayed guidance actually belonged to this mission.
+        for vehicle_id in affected_ids:
+            await db.vehicles.update_one(
+                {"vehicle_id": vehicle_id, "guidance_emergency_id": emergency_id},
+                {"$set": {"last_dispatched_action": ActionType.NO_ALERT.value, "guidance_valid_until": now}},
+            )
+            await publish_vehicle_guidance(db, corridor_service.notifier, vehicle_id, remaining, now, now)
+        # Legacy records that predate mission-scoped decision storage.
+        await db.vehicles.update_many(
+            {"guidance_emergency_id": emergency_id},
+            {"$set": {"last_dispatched_action": ActionType.NO_ALERT.value, "guidance_valid_until": now}},
+        )
 
         return {
             "status": EmergencyStatus.STOPPED.value,

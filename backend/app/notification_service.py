@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import json
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -187,7 +188,10 @@ class NotificationService:
         if ttl_seconds <= 0:
             return False, None
 
+        emergency_ids = inner.get("guidance_emergency_ids") or [emergency_id]
+        multiple = len(emergency_ids) > 1
         data_fields = {
+            "guidance_emergency_ids": json.dumps(emergency_ids),
             "guidance_valid_until": str(inner["guidance_valid_until"]),
             "emergency_id": emergency_id,
             "vehicle_id": str(vehicle_id),
@@ -206,8 +210,8 @@ class NotificationService:
             token=device_token,
             data=data_fields,
             notification=messaging.Notification(
-                title=f"ELMS {emergency_id}: {action.replace('_', ' ')}",
-                body=_action_human_text(action, distance_m, eta_s),
+                title="ELMS: Multiple emergency vehicles" if multiple else f"ELMS {emergency_id}: {action.replace('_', ' ')}",
+                body="Check surroundings and keep clear only when safe." if multiple else _action_human_text(action, distance_m, eta_s),
             ),
             android=messaging.AndroidConfig(
                 priority="high",

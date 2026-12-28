@@ -9,7 +9,6 @@ from __future__ import annotations
 import logging
 import time
 from typing import Any, Dict, List, Optional
-from uuid import uuid4
 
 from app.database import db_manager
 from app.engine import VehicleInput, engine
@@ -24,6 +23,8 @@ from app.models import (
 )
 from app.notification_service import NotificationService
 from app.services.vehicle_service import vehicle_service
+from app.services.guidance_service import active_mission_ids, publish_vehicle_guidance
+from app.services.mission_lock import mission_state_lock
 from app.utils.time_utils import accepted_telemetry_time, elapsed_ms, guidance_expiry, parse_utc, utc_iso, utc_now
 from app.websocket_manager import ws_manager
 
@@ -37,6 +38,19 @@ class CorridorService:
         self.notifier = NotificationService(ws_manager=ws_manager)
 
     async def process_emergency_update(
+        self,
+        emergency_id: str,
+        req: EmergencyUpdateRequest,
+        simulation_run_id: Optional[str] = None,
+        scenario_id: Optional[str] = None,
+        bypass_jump_check: bool = False,
+    ) -> Dict[str, Any]:
+        async with mission_state_lock():
+            return await self._process_emergency_update(
+                emergency_id, req, simulation_run_id, scenario_id, bypass_jump_check,
+            )
+
+    async def _process_emergency_update(
         self,
         emergency_id: str,
         req: EmergencyUpdateRequest,
@@ -88,29 +102,29 @@ class CorridorService:
         )
 
         vehicle_inputs: List[VehicleInput] = []
-        token_map: Dict[str, Optional[str]] = {}
         guidance_deadlines = {}
-        previous_alert_ids = {}
+        await db.guidance_decisions.delete_many({"emergency_id": emergency_id, "valid_until": {"$lte": utc_iso()}})
+        prior_decisions = {
+            d["vehicle_id"]: d for d in await db.guidance_decisions.find({
+                "emergency_id": emergency_id,
+                "vehicle_id": {"$in": [v["vehicle_id"] for v in nearby_docs]},
+            }).to_list(length=len(nearby_docs))
+        }
         for v in nearby_docs:
             deadline = guidance_expiry(v, observed_at)
             if deadline is None or deadline <= utc_now():
                 continue
             coords = v.get("location", {}).get("coordinates", [0.0, 0.0])
-            raw_action = v.get("last_dispatched_action", ActionType.NO_ALERT.value)
-            try:
-                prev_action = ActionType(raw_action)
-            except ValueError:
-                prev_action = ActionType.NO_ALERT
-
             vid = v["vehicle_id"]
-            previous_deadline = parse_utc(v.get("guidance_valid_until"))
-            if (previous_deadline is None or previous_deadline <= utc_now()
-                    or v.get("guidance_emergency_id") != emergency_id):
-                prev_action = ActionType.NO_ALERT
-            else:
-                previous_alert_ids[vid] = v.get("guidance_alert_id")
+            prior = prior_decisions.get(vid)
+            previous_deadline = parse_utc(prior.get("valid_until")) if prior else None
+            prev_action = ActionType.NO_ALERT
+            if prior and previous_deadline and previous_deadline > utc_now():
+                try:
+                    prev_action = ActionType(prior["payload"]["action"])
+                except ValueError:
+                    pass
             guidance_deadlines[vid] = deadline
-            token_map[vid] = v.get("fcm_token") or v.get("device_token")
             vehicle_inputs.append(
                 VehicleInput(
                     vehicle_id=vid,
@@ -160,145 +174,45 @@ class CorridorService:
         dispatched_alerts: List[Dict[str, Any]] = []
         fcm_latencies_ms: List[float] = []
 
+        active_ids = await active_mission_ids(db, req.is_simulated)
         for ev in evaluations:
             deadline = guidance_deadlines[ev.vehicle_id]
             if deadline <= utc_now():
                 continue
-            valid_until = utc_iso(deadline)
-            alert_id: Optional[str] = None
-            if ev.action_changed:
-                dispatched_at = utc_iso()
-                if ev.assigned_action != ActionType.NO_ALERT:
-                    alert_id = f"ALT-{uuid4().hex[:12].upper()}"
-                    alert_doc = {
-                        "alert_id": alert_id,
-                        "emergency_id": emergency_id,
-                        "vehicle_id": ev.vehicle_id,
-                        "assigned_action": ev.assigned_action.value,
-                        "previous_action": ev.previous_action.value,
-                        "reason": ev.reason,
-                        "obstruction_score": ev.obstruction_score,
-                        "distance_m": ev.distance_m,
-                        "lateral_offset_m": ev.lateral_offset_m,
-                        "eta_seconds": ev.eta_sec,
-                        "safety_status": ev.safety_status.value,
-                        "acknowledged": False,
-                        "is_simulated": ev.is_simulated,
-                        "created_at": dispatched_at,
-                        "guidance_valid_until": valid_until,
-                        "dispatched_at": dispatched_at,
-                        "acknowledged_at": None,
-                    }
-                    await db.alerts.insert_one(alert_doc)
-
-                targeted_event = ws_manager.build_event(
-                    event="TARGETED_ALERT",
-                    emergency_id=emergency_id,
-                    vehicle_id=ev.vehicle_id,
-                    server_received_at=req_received_iso,
-                    engine_completed_at=calc_completed_iso,
-                    payload={
-                        "alert_id": alert_id,
-                        "emergency_type": emg_type.value,
-                        "action": ev.assigned_action.value,
-                        "previous_action": ev.previous_action.value,
-                        "action_changed": True,
-                        "guidance_valid_until": valid_until,
-                        "obstruction_score": ev.obstruction_score,
-                        "component_scores": ev.component_scores.model_dump(),
-                        "distance_m": ev.distance_m,
-                        "lateral_offset_m": ev.lateral_offset_m,
-                        "signed_lateral_offset_m": ev.signed_lateral_offset_m,
-                        "eta_seconds": ev.eta_sec,
-                        "safety_status": ev.safety_status.value,
-                        "safer_side": ev.safer_side,
-                        "reason": ev.reason,
-                        "is_simulated": ev.is_simulated,
-                        "vehicle_location": {
-                            "latitude": ev.latitude,
-                            "longitude": ev.longitude,
-                        },
-                        "vehicle_speed_kmh": ev.speed_kmh,
-                        "vehicle_heading": ev.heading,
-                        "emergency_location": corridor.smoothed_location.model_dump(),
-                        "emergency_heading": corridor.effective_heading,
-                        "corridor_polygon": corridor.corridor_polygon.model_dump(),
-                        "predicted_path": [wp.model_dump() for wp in corridor.waypoints],
-                    },
-                )
-                delivery = await self.notifier.send_notification(
-                    vehicle_id=ev.vehicle_id,
-                    payload=targeted_event,
-                    device_token=token_map.get(ev.vehicle_id),
-                )
-                if delivery.get("fcm_dispatch_latency_ms") is not None:
-                    fcm_latencies_ms.append(float(delivery["fcm_dispatch_latency_ms"]))
-                if delivery["success"]:
-                    await db.vehicles.update_one(
-                        {"vehicle_id": ev.vehicle_id},
-                        {"$set": {
-                            "last_dispatched_action": ev.assigned_action.value,
-                            "guidance_emergency_id": emergency_id,
-                            "guidance_valid_until": valid_until,
-                            "guidance_alert_id": alert_id,
-                            "updated_at": dispatched_at,
-                        }},
-                    )
-                if alert_id:
-                    dispatched_alerts.append(
-                        {
-                            "alert_id": alert_id,
-                            "vehicle_id": ev.vehicle_id,
-                            "action": ev.assigned_action.value,
-                            "delivery": delivery,
-                        }
-                    )
-            else:
-                # Send silent map/telemetry sync to connected driver without re-triggering TTS/FCM
-                telemetry_event = ws_manager.build_event(
-                    event="DRIVER_TELEMETRY_UPDATE",
-                    emergency_id=emergency_id,
-                    vehicle_id=ev.vehicle_id,
-                    server_received_at=req_received_iso,
-                    engine_completed_at=calc_completed_iso,
-                    payload={
-                        "emergency_type": emg_type.value,
-                        "action": ev.assigned_action.value,
-                        "action_changed": False,
-                        "guidance_valid_until": valid_until,
-                        "alert_id": previous_alert_ids.get(ev.vehicle_id),
-                        "obstruction_score": ev.obstruction_score,
-                        "component_scores": ev.component_scores.model_dump(),
-                        "distance_m": ev.distance_m,
-                        "lateral_offset_m": ev.lateral_offset_m,
-                        "signed_lateral_offset_m": ev.signed_lateral_offset_m,
-                        "eta_seconds": ev.eta_sec,
-                        "safety_status": ev.safety_status.value,
-                        "safer_side": ev.safer_side,
-                        "reason": ev.reason,
-                        "is_simulated": ev.is_simulated,
-                        "vehicle_location": {
-                            "latitude": ev.latitude,
-                            "longitude": ev.longitude,
-                        },
-                        "vehicle_speed_kmh": ev.speed_kmh,
-                        "vehicle_heading": ev.heading,
-                        "emergency_location": corridor.smoothed_location.model_dump(),
-                        "emergency_heading": corridor.effective_heading,
-                        "corridor_polygon": corridor.corridor_polygon.model_dump(),
-                        "predicted_path": [wp.model_dump() for wp in corridor.waypoints],
-                    },
-                )
-                await ws_manager.send_to_driver(ev.vehicle_id, telemetry_event)
-                await db.vehicles.update_one(
-                    {"vehicle_id": ev.vehicle_id},
-                    {"$set": {
-                        "last_dispatched_action": ev.assigned_action.value,
-                        "guidance_emergency_id": emergency_id,
-                        "guidance_valid_until": valid_until,
-                        "guidance_alert_id": previous_alert_ids.get(ev.vehicle_id) if ev.assigned_action != ActionType.NO_ALERT else None,
-                    }},
-                )
+            payload = {
+                "emergency_type": emg_type.value,
+                "action": ev.assigned_action.value,
+                "obstruction_score": ev.obstruction_score,
+                "component_scores": ev.component_scores.model_dump(),
+                "distance_m": ev.distance_m,
+                "lateral_offset_m": ev.lateral_offset_m,
+                "signed_lateral_offset_m": ev.signed_lateral_offset_m,
+                "eta_seconds": ev.eta_sec,
+                "safety_status": ev.safety_status.value,
+                "safer_side": ev.safer_side,
+                "reason": ev.reason,
+                "is_simulated": ev.is_simulated,
+                "vehicle_location": {"latitude": ev.latitude, "longitude": ev.longitude},
+                "vehicle_speed_kmh": ev.speed_kmh,
+                "vehicle_heading": ev.heading,
+                "emergency_location": corridor.smoothed_location.model_dump(),
+                "emergency_heading": corridor.effective_heading,
+                "corridor_polygon": corridor.corridor_polygon.model_dump(),
+                "predicted_path": [wp.model_dump() for wp in corridor.waypoints],
+            }
+            await db.guidance_decisions.update_one(
+                {"vehicle_id": ev.vehicle_id, "emergency_id": emergency_id},
+                {"$set": {"payload": payload, "valid_until": utc_iso(deadline), "is_simulated": req.is_simulated}},
+                upsert=True,
+            )
+            dispatched = await publish_vehicle_guidance(
+                db, self.notifier, ev.vehicle_id, active_ids, req_received_iso, calc_completed_iso,
+            )
+            if dispatched:
+                dispatched_alerts.append(dispatched)
+                fcm_latency = dispatched["delivery"].get("fcm_dispatch_latency_ms")
+                if fcm_latency is not None:
+                    fcm_latencies_ms.append(float(fcm_latency))
 
         obstructing_count = sum(
             1

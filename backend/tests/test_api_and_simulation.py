@@ -582,3 +582,144 @@ async def test_guidance_deadline_is_bounded_by_older_gps_observation(isolated_db
         # Identical fresh emergency updates cannot extend old driver observation's validity.
         assert client.post("/api/emergency/DEADLINE_MISSION/update", json=origin).status_code == 200
         assert parse_utc(client.get("/api/alerts/DEADLINE").json()["guidance_valid_until"]) == expected
+
+
+@pytest.mark.asyncio
+async def test_disjoint_missions_preserve_each_others_guidance_and_dedup(isolated_db):
+    with TestClient(app) as client:
+        lat, lon = destination_point(12.9716, 77.5946, 90.0, 120.0)
+        lat, lon = destination_point(lat, lon, 0.0, 1.0)
+        assert client.post("/api/vehicles/register", json={
+            "vehicle_id": "A_DRIVER", "latitude": lat, "longitude": lon, "heading": 90.0, "speed_kmh": 30.0,
+        }).status_code == 200
+        a = {"emergency_id": "AMB_A", "latitude": 12.9716, "longitude": 77.5946, "heading": 90.0, "speed_kmh": 54.0}
+        b = {"emergency_id": "AMB_B", "latitude": 13.0, "longitude": 77.7, "heading": 90.0, "speed_kmh": 54.0}
+        assert client.post("/api/emergency/start", json=a).status_code == 200
+        initial = client.get("/api/alerts/A_DRIVER").json()
+        assert initial["current_action"] == "MOVE_LEFT_WHEN_SAFE"
+        alert_id = initial["active_alert"]["alert_id"]
+
+        assert client.post("/api/emergency/start", json=b).status_code == 200
+        after_start = client.get("/api/alerts/A_DRIVER").json()
+        assert after_start["active_alert"]["alert_id"] == alert_id
+        assert after_start["guidance_emergency_ids"] == ["AMB_A"]
+        assert client.post("/api/emergency/stop", json={"emergency_id": "AMB_B"}).status_code == 200
+        after_stop = client.get("/api/alerts/A_DRIVER").json()
+        assert after_stop["active_alert"]["alert_id"] == alert_id
+        assert client.post("/api/emergency/AMB_A/update", json=a).json()["dispatched_alerts"] == []
+
+
+@pytest.mark.asyncio
+async def test_overlapping_missions_use_nondirectional_advisory_and_restore_remaining(isolated_db):
+    with TestClient(app) as client:
+        lat, lon = destination_point(12.9716, 77.5946, 90.0, 120.0)
+        lat, lon = destination_point(lat, lon, 0.0, 1.0)
+        assert client.post("/api/vehicles/register", json={
+            "vehicle_id": "OVERLAP", "latitude": lat, "longitude": lon, "heading": 90.0, "speed_kmh": 30.0,
+        }).status_code == 200
+        a = {"emergency_id": "AMB_A", "latitude": 12.9716, "longitude": 77.5946, "heading": 90.0, "speed_kmh": 54.0}
+        b_lat, b_lon = destination_point(12.9716, 77.5946, 90.0, 20.0)
+        b = {**a, "emergency_id": "AMB_B", "latitude": b_lat, "longitude": b_lon}
+        with client.websocket_connect("/ws/driver/OVERLAP") as ws:
+            assert ws.receive_json()["event"] == "CONNECTION_ACK"
+            assert client.post("/api/emergency/start", json=a).status_code == 200
+            assert ws.receive_json()["event"] == "MISSION_STARTED"
+            first = ws.receive_json()
+            assert first["payload"]["action"] == "MOVE_LEFT_WHEN_SAFE"
+            assert client.post("/api/emergency/start", json=b).status_code == 200
+            assert ws.receive_json()["event"] == "MISSION_STARTED"
+            conflict_event = ws.receive_json()
+            assert conflict_event["payload"]["action"] == "GENERAL_WARNING"
+            assert conflict_event["payload"]["guidance_emergency_ids"] == ["AMB_A", "AMB_B"]
+            assert conflict_event["payload"]["corridor_polygon"] is None
+            assert conflict_event["payload"]["predicted_path"] == []
+            assert conflict_event["payload"]["safer_side"] is None
+
+            conflict = client.get("/api/alerts/OVERLAP").json()
+            assert conflict["current_action"] == "GENERAL_WARNING"
+            assert conflict["guidance_emergency_ids"] == ["AMB_A", "AMB_B"]
+            assert conflict["active_alert"]["safety_status"] == "MULTIPLE_EMERGENCIES"
+            assert client.post("/api/emergency/AMB_A/update", json=a).json()["dispatched_alerts"] == []
+            assert ws.receive_json()["event"] == "DRIVER_TELEMETRY_UPDATE"
+            assert client.post("/api/emergency/stop", json={"emergency_id": "AMB_B"}).status_code == 200
+            assert ws.receive_json()["event"] == "MISSION_STOPPED"
+            restored_event = ws.receive_json()
+            assert restored_event["payload"]["action"] == "MOVE_LEFT_WHEN_SAFE"
+            assert restored_event["emergency_id"] == "AMB_A"
+            restored = client.get("/api/alerts/OVERLAP").json()
+            assert restored["current_action"] == "MOVE_LEFT_WHEN_SAFE"
+            assert restored["guidance_emergency_ids"] == ["AMB_A"]
+
+
+@pytest.mark.asyncio
+async def test_overlapping_no_alert_mission_does_not_suppress_active_guidance(isolated_db):
+    with TestClient(app) as client:
+        lat, lon = destination_point(12.9716, 77.5946, 90.0, 120.0)
+        lat, lon = destination_point(lat, lon, 0.0, 1.0)
+        assert client.post("/api/vehicles/register", json={
+            "vehicle_id": "KEEP", "latitude": lat, "longitude": lon, "heading": 90.0, "speed_kmh": 30.0,
+        }).status_code == 200
+        a = {"emergency_id": "AMB_A", "latitude": 12.9716, "longitude": 77.5946, "heading": 90.0, "speed_kmh": 54.0}
+        # A mission ahead of this driver should produce no directional advisory.
+        b_lat, b_lon = destination_point(12.9716, 77.5946, 90.0, 200.0)
+        b = {**a, "emergency_id": "AMB_B", "latitude": b_lat, "longitude": b_lon}
+        assert client.post("/api/emergency/start", json=a).status_code == 200
+        first = client.get("/api/alerts/KEEP").json()
+        assert client.post("/api/emergency/start", json=b).status_code == 200
+        b_decision = await isolated_db.db.guidance_decisions.find_one({"vehicle_id": "KEEP", "emergency_id": "AMB_B"})
+        assert b_decision["payload"]["action"] == "NO_ALERT"
+        after = client.get("/api/alerts/KEEP").json()
+        assert after["current_action"] == "MOVE_LEFT_WHEN_SAFE"
+        assert after["active_alert"]["alert_id"] == first["active_alert"]["alert_id"]
+
+
+@pytest.mark.asyncio
+async def test_single_worker_serializes_duplicate_start_and_stop_update(isolated_db):
+    import asyncio
+    from app.models import EmergencyStartRequest, EmergencyUpdateRequest
+    from app.services.emergency_service import emergency_service
+    from app.services.corridor_service import corridor_service
+
+    position = {"latitude": 12.9716, "longitude": 77.5946, "heading": 90.0, "speed_kmh": 54.0}
+    req = EmergencyStartRequest(emergency_id="RACE", **position)
+    starts = await asyncio.gather(
+        emergency_service.start_emergency(req),
+        emergency_service.start_emergency(req),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(result, dict) for result in starts) == 1
+    assert sum(isinstance(result, ValueError) for result in starts) == 1
+    results = await asyncio.gather(
+        emergency_service.stop_emergency("RACE"),
+        corridor_service.process_emergency_update("RACE", EmergencyUpdateRequest(**position)),
+        return_exceptions=True,
+    )
+    assert results[0]["status"] == "STOPPED"
+    assert isinstance(results[1], ValueError)
+    saved = await isolated_db.db.emergencies.find_one({"emergency_id": "RACE"})
+    assert saved["status"] == "STOPPED"
+    assert saved["predicted_path"] == []
+
+
+def test_arbitration_is_conservative_deterministic_and_excludes_expired_decisions():
+    from datetime import timedelta
+    from app.services.guidance_service import resolve_decisions
+    from app.utils.time_utils import utc_iso, utc_now
+
+    now = utc_now()
+    a = {"emergency_id": "A", "valid_until": utc_iso(now + timedelta(seconds=12)),
+         "payload": {"action": "MOVE_LEFT_WHEN_SAFE", "distance_m": 130, "eta_seconds": 8}}
+    b = {"emergency_id": "B", "valid_until": utc_iso(now + timedelta(seconds=9)),
+         "payload": {"action": "MOVE_RIGHT_WHEN_SAFE", "distance_m": 80, "eta_seconds": 5}}
+    expired = {"emergency_id": "C", "valid_until": utc_iso(now - timedelta(seconds=1)),
+               "payload": {"action": "SLOW_DOWN_AND_KEEP_CLEAR", "distance_m": 15, "eta_seconds": 1}}
+    result = resolve_decisions([b, expired, a], now)
+    assert result["payload"]["action"] == "GENERAL_WARNING"
+    assert result["ids"] == ["A", "B"]
+    assert result["emergency_id"] == "A"
+    assert result["payload"]["distance_m"] == 80
+    assert result["payload"]["eta_seconds"] == 5
+    assert result["valid_until"] == now + timedelta(seconds=9)
+    restored = resolve_decisions([b, expired, a], now + timedelta(seconds=10))
+    assert restored["payload"]["action"] == "MOVE_LEFT_WHEN_SAFE"
+    assert restored["ids"] == ["A"]
