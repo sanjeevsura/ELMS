@@ -39,6 +39,8 @@ class FakeEmergencyWsService extends EmergencyWsService {
 
 class FakeEmergencyLocation extends EmergencyLocationService {
   void Function(DeviceLocationResult)? onFix;
+  bool failCurrent = false;
+  int currentRequests = 0;
   DeviceLocationResult sample() => DeviceLocationResult(
     latitude: 12.0,
     longitude: 77.0,
@@ -48,7 +50,12 @@ class FakeEmergencyLocation extends EmergencyLocationService {
     observedAt: DateTime.now().toUtc(),
   );
   @override
-  Future<DeviceLocationResult?> getCurrentPosition() async => sample();
+  Future<DeviceLocationResult?> getCurrentPosition() async {
+    currentRequests++;
+    if (failCurrent) throw TimeoutException('synthetic GPS timeout');
+    return sample();
+  }
+
   @override
   Future<GpsStatusSnapshot> checkStatus() async => const GpsStatusSnapshot(
     serviceEnabled: true,
@@ -122,6 +129,41 @@ void main() {
       observedAt: fix,
     );
   });
+
+  testWidgets(
+    'Mission uses a fresh already-observed GPS fix without a second blocking GPS request',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final gps = FakeEmergencyLocation()..failCurrent = true;
+      final fix = gps.sample();
+      Map<String, dynamic>? submitted;
+      final ctrl = EmergencyController(
+        wsService: FakeEmergencyWsService(),
+        locationService: gps,
+        apiClient: EmergencyApiClient(
+          httpClient: MockClient((request) async {
+            if (request.url.path.endsWith('/start')) {
+              submitted = jsonDecode(request.body) as Map<String, dynamic>;
+              return http.Response(
+                jsonEncode(liveSnapshot(fix.observedAt)),
+                200,
+              );
+            }
+            return http.Response('{}', 200);
+          }),
+        ),
+      );
+      await ctrl.initialize();
+      await ctrl.toggleRealGps(true);
+      gps.onFix!(fix);
+      await tester.pump();
+      await ctrl.startMission();
+      expect(gps.currentRequests, 0);
+      expect(submitted?['client_timestamp'], fix.observedAt.toIso8601String());
+      expect(ctrl.corridor.active, isTrue);
+      ctrl.dispose();
+    },
+  );
 
   test('normalizeHost validates and strips schemes cleanly', () {
     expect(EmergencyController.normalizeHost('10.0.2.2:8000'), '10.0.2.2:8000');

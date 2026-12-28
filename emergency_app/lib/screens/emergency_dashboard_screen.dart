@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../core/theme/hud_theme.dart';
 import '../services/emergency_controller.dart';
+import '../services/ws_service.dart';
 import '../widgets/command_header.dart';
+import '../widgets/destination_picker.dart';
 import '../widgets/emergency_map.dart';
 import '../widgets/mission_command_deck.dart';
 import '../widgets/vehicle_information_panel.dart';
@@ -23,6 +26,8 @@ class EmergencyDashboardScreen extends StatefulWidget {
 class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
   final MapController _mapController = MapController();
   bool _followEmergency = true;
+  LatLng? _lastMapPosition;
+  LatLng? _browsePoint;
 
   @override
   void initState() {
@@ -32,7 +37,9 @@ class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
 
   void _onControllerUpdate() {
     if (!mounted) return;
-    if (_followEmergency) {
+    if (_followEmergency &&
+        _lastMapPosition != widget.controller.corridor.emergencyLocation) {
+      _lastMapPosition = widget.controller.corridor.emergencyLocation;
       try {
         _mapController.move(
           widget.controller.corridor.emergencyLocation,
@@ -70,6 +77,51 @@ class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
     );
   }
 
+  Future<void> _openPlaces({bool nearby = false}) async {
+    if (widget.controller.corridor.active &&
+        widget.controller.corridor.speedKmh >= 5) {
+      final permitted = await showDialog<bool>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Parked or passenger?'),
+          content: const Text(
+            'Do not type or browse while driving. Let a passenger use this directory or stop safely first.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Parked / passenger'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || permitted != true) return;
+    }
+    final point = await showDialog<LatLng>(
+      context: context,
+      builder: (_) => DestinationPicker(
+        browseOnly: true,
+        startWithHospitals: nearby,
+        currentPosition: widget.controller.freshDevicePosition,
+        requestCurrentPosition: widget.controller.lookupDevicePosition,
+      ),
+    );
+    if (!mounted || point == null) return;
+    setState(() {
+      _followEmergency = false;
+      _browsePoint = point;
+    });
+    if (point.latitude.abs() <= 85) {
+      try {
+        _mapController.move(point, 15);
+      } catch (_) {}
+    }
+  }
+
   void _openSettings() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -86,6 +138,8 @@ class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
         final ctrl = widget.controller;
         final corridor = ctrl.corridor;
         final selectedVeh = ctrl.selectedVehicle;
+        final showSetup =
+            ctrl.wsStatus != WsConnectionStatus.connected && !corridor.active;
 
         return Scaffold(
           backgroundColor: HudColors.background,
@@ -98,8 +152,12 @@ class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
                     controller: ctrl,
                     mapController: _mapController,
                     followEmergency: _followEmergency,
+                    previewPoint: _browsePoint,
                     onToggleFollow: () {
-                      setState(() => _followEmergency = !_followEmergency);
+                      setState(() {
+                        _followEmergency = !_followEmergency;
+                        if (_followEmergency) _browsePoint = null;
+                      });
                       if (_followEmergency) {
                         try {
                           _mapController.move(
@@ -114,7 +172,10 @@ class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
                         setState(() => _followEmergency = false);
                       }
                     },
-                    topOverlayInset: ctrl.errorMessage != null ? 98.0 : 62.0,
+                    topOverlayInset:
+                        112.0 +
+                        (showSetup ? 48 : 0) +
+                        (ctrl.errorMessage != null ? 40 : 0),
                   ),
                 ),
 
@@ -132,6 +193,71 @@ class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
                         wsStatus: ctrl.wsStatus,
                         latencyMs: ctrl.wsLatencyMs,
                         onSettingsTap: _openSettings,
+                      ),
+                      if (showSetup)
+                        Material(
+                          color: HudColors.surfaceElevated,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.link_off,
+                                  color: HudColors.amber,
+                                  size: 18,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    ctrl.backendHost ==
+                                            EmergencyController.defaultHost
+                                        ? 'Emulator address only · phone needs server setup'
+                                        : 'Live ELMS guidance needs a connected server',
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: _openSettings,
+                                  child: const Text('Set up server'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      Material(
+                        color: HudColors.surface,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 2,
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: () => _openPlaces(),
+                                  icon: const Icon(Icons.search, size: 18),
+                                  label: const Text('Search places'),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: FilledButton.tonalIcon(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: HudColors.cyan,
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  onPressed: () => _openPlaces(nearby: true),
+                                  icon: const Icon(
+                                    Icons.local_hospital_outlined,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Hospitals'),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                       if (ctrl.errorMessage != null) _buildErrorBanner(ctrl),
                     ],

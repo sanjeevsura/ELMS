@@ -19,6 +19,9 @@ class _Sink extends Fake implements WebSocketSink {
 
 class _Socket extends Fake implements WebSocketChannel {
   final inbound = StreamController<dynamic>();
+  Future<void>? readyOverride;
+  @override
+  Future<void> get ready => readyOverride ?? Future<void>.value();
   final output = _Sink();
   @override
   Stream<dynamic> get stream => inbound.stream;
@@ -29,6 +32,38 @@ class _Socket extends Fake implements WebSocketChannel {
 }
 
 void main() {
+  test('Server timeout explains emulator vs physical phone setup', () async {
+    final api = EmergencyApiClient(
+      httpClient: MockClient(
+        (_) async => throw TimeoutException('test timeout'),
+      ),
+    );
+    final result = await api.testHealth('10.0.2.2:8000');
+    expect(result.reachable, isFalse);
+    expect(result.message, contains('Android emulators only'));
+    expect(result.message, contains('Settings'));
+    expect(result.message, isNot(contains('TimeoutException')));
+  });
+
+  test(
+    'WebSocket ready failure stays offline without uncaught exception',
+    () async {
+      final socket = _Socket();
+      final ready = Completer<void>();
+      socket.readyOverride = ready.future;
+      final ws = EmergencyWsService(connectSocket: (_) => socket);
+      final statuses = <WsConnectionStatus>[];
+      final sub = ws.statusStream.listen(statuses.add);
+      ws.connect('10.0.2.2:8000', vehicleId: 'AMB001');
+      ready.completeError(StateError('synthetic connection failure'));
+      await Future<void>.delayed(Duration.zero);
+      expect(statuses.last, WsConnectionStatus.disconnected);
+      expect(ws.failure, isNull);
+      await sub.cancel();
+      ws.dispose();
+    },
+  );
+
   test('HTTPS preserved; only local private HTTP demo addresses accepted', () {
     expect(
       ServerEndpoint.normalize('https://elms.example.org/'),

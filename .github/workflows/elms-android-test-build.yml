@@ -7,6 +7,7 @@ on:
       - 'driver_app/**'
       - 'emergency_app/**'
       - '.github/workflows/elms-android-test-build.yml'
+      - 'tools/android_apk_smoke.py'
 permissions:
   contents: read
 concurrency:
@@ -95,3 +96,95 @@ jobs:
           path: ${{ matrix.app }}/build/app/outputs/flutter-apk/app-release.apk
           retention-days: 1
           if-no-files-found: error
+  emulator-smoke:
+    needs: test-apk
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-universal-debug-signed-test-apk'
+          path: apk-artifacts
+      - name: Install emulator host audio runtime dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpulse0
+      - name: Boot disposable Android x86_64 emulator
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$RUNNER_TEMP/elms-android}}"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            curl -fL --retry 3 --max-time 600 https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$RUNNER_TEMP/android-tools.zip"
+            echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $RUNNER_TEMP/android-tools.zip" | sha256sum -c -
+            unzip -q "$RUNNER_TEMP/android-tools.zip" -d "$RUNNER_TEMP/elms-command-tools"
+            mv "$RUNNER_TEMP/elms-command-tools/cmdline-tools" "$SDK_ROOT/cmdline-tools/elms-pinned"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/elms-pinned/bin/sdkmanager"
+          fi
+          export ANDROID_HOME="$SDK_ROOT" ANDROID_SDK_ROOT="$SDK_ROOT"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/emulator" >> "$GITHUB_PATH"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses < <(yes) > /dev/null
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64"
+          AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/elms-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$AVDMANAGER" create avd --force --name ELMS_Smoke --package "system-images;android-34;google_apis;x86_64" --device pixel_6 --path "$ANDROID_AVD_HOME/ELMS_Smoke.avd"
+          # Both avdmanager and the emulator must resolve the same descriptor.
+          test -f "$ANDROID_AVD_HOME/ELMS_Smoke.avd/config.ini"
+          if [ ! -f "$ANDROID_AVD_HOME/ELMS_Smoke.ini" ]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/ELMS_Smoke.avd" > "$ANDROID_AVD_HOME/ELMS_Smoke.ini"
+          fi
+          "$SDK_ROOT/emulator/emulator" -list-avds | grep -Fx ELMS_Smoke
+          if [ -c /dev/kvm ] && [ ! -w /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+          mkdir -p emulator-evidence
+          EMULATOR="$SDK_ROOT/emulator/emulator"
+          ADB="$SDK_ROOT/platform-tools/adb"
+          "$EMULATOR" -version
+          "$EMULATOR" -accel-check || true
+          ls -l /dev/kvm || true
+          "$ADB" start-server
+          "$EMULATOR" -avd ELMS_Smoke -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -camera-front none -camera-back none -memory 2048 -cores 2 -verbose > emulator-evidence/emulator-boot.log 2>&1 &
+          EMU_PID=$!
+          # Check liveness and print actual boot diagnostics rather than hiding
+          # an early emulator crash behind a five-minute adb timeout.
+          BOOTED=false
+          for i in $(seq 1 180); do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then
+              tail -n 100 emulator-evidence/emulator-boot.log
+              echo "::error::Emulator process exited before boot"
+              exit 1
+            fi
+            if [ "$(timeout 5 "$ADB" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then
+              BOOTED=true
+              break
+            fi
+            sleep 2
+          done
+          if [ "$BOOTED" != true ]; then
+            "$ADB" devices -l
+            tail -n 100 emulator-evidence/emulator-boot.log
+            echo "::error::Emulator did not boot; APK launch was not attempted"
+            exit 1
+          fi
+          "$SDK_ROOT/platform-tools/adb" shell input keyevent 82
+      - name: Exercise actual universal APKs without a server
+        run: python3 tools/android_apk_smoke.py --artifacts apk-artifacts --output emulator-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: elms-emulator-smoke-evidence
+          path: emulator-evidence/
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill || true

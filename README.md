@@ -178,3 +178,11 @@ cd emergency_app && flutter pub get && flutter analyze && flutter test
 # Driver App
 cd driver_app && flutter pub get && flutter analyze && flutter test
 ```
+
+### Offline place search and hospital discovery
+
+Both apps include a searchable offline directory from the Geofabrik Southern India OSM extract (snapshot 27 December 2026), containing 102,563 named settlement and 21,640 named hospital map entries. A place preview never changes the device's actual location or active guidance. Driver search is parked-only and closes on a new advisory or known movement. Emergency users can search by name, choose coordinates, or view nearby mapped hospitals from a fresh device fix or explicitly selected point. Nearby hospital distances are straight-line distances within 50 km, not road ETA or clinical availability. Never select a hospital solely from ELMS; confirm with dispatch. Google Maps handoff is an explicit optional external lookup on Android.
+
+The directory is independent of the ELMS server and map-tile connection; the underlying OSM street tiles still require internet. Live emergency advisories require a reachable authenticated ELMS server. The default `10.0.2.2:8000` is for an Android emulator only; a real phone needs the private demo computer's reachable Wi-Fi address (isolated testing only), or a configured HTTPS staging server. Both clients now surface the setup action and meaningful timeout messages, keep map gestures available when individual tiles fail, and provide clearly labeled preview/follow behavior.
+
+Data: © OpenStreetMap contributors, ODbL 1.0; [license and attribution](https://www.openstreetmap.org/copyright). Reproduce extraction and compression with `tools/build_places_directory.py` and `tools/pack_places_directory.py`. The public source PBF and SHA, dataset counts and snapshot date are recorded in both asset index files. This open map snapshot is not a live directory of hospital capabilities or road safety certification.

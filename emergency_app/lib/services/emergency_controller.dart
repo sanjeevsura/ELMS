@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'server_endpoint.dart';
+import 'connection_help.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
@@ -37,6 +38,34 @@ class EmergencyController extends ChangeNotifier {
   DateTime? _corridorDeadline;
   DateTime? _lastServerMutation;
   DateTime? _lastGpsObserved;
+  LatLng? _lastDevicePosition;
+  DeviceLocationResult? _lastDeviceFix;
+  LatLng? get freshDevicePosition {
+    final observed = _lastGpsObserved;
+    if (!_realGpsEnabled || observed == null || _lastDevicePosition == null)
+      return null;
+    final age = DateTime.now().toUtc().difference(observed.toUtc());
+    return age >= const Duration(seconds: -5) &&
+            age <= const Duration(seconds: 15)
+        ? _lastDevicePosition
+        : null;
+  }
+
+  /// Explicit GPS lookup for map browsing; never posts this fix to ELMS.
+  Future<LatLng?> lookupDevicePosition() async {
+    final fix = await _location.getCurrentPosition();
+    if (fix == null) return null;
+    final age = DateTime.now().toUtc().difference(fix.observedAt.toUtc());
+    if (age < const Duration(seconds: -5) || age > const Duration(seconds: 15))
+      return null;
+    if (!fix.latitude.isFinite ||
+        !fix.longitude.isFinite ||
+        fix.latitude.abs() > 90 ||
+        fix.longitude.abs() > 180)
+      return null;
+    return LatLng(fix.latitude, fix.longitude);
+  }
+
   bool _missionKnown = false;
   bool _syncing = false;
   bool _pausePending = false;
@@ -47,7 +76,7 @@ class EmergencyController extends ChangeNotifier {
   bool _resumeRequested = false;
   DateTime? get lastGpsObserved => _lastGpsObserved;
   bool get hasKnownPosition =>
-      !secureMode || _lastGpsObserved != null || _lastCorridorUpdateAt != null;
+      _lastGpsObserved != null || _lastCorridorUpdateAt != null || _simEnabled;
   String? _pauseGeneration;
   bool get missionStatusKnown => !secureMode || _missionKnown;
   bool get syncingMission => _syncing;
@@ -152,7 +181,7 @@ class EmergencyController extends ChangeNotifier {
   MapLayerStyle _mapLayer = MapLayerStyle.standardOsm;
   MapLayerStyle get mapLayer => _mapLayer;
 
-  bool _deckExpanded = true;
+  bool _deckExpanded = false;
   bool get deckExpanded => _deckExpanded;
 
   MissionPhase get missionPhase {
@@ -265,6 +294,14 @@ class EmergencyController extends ChangeNotifier {
         _backendHost == normalized && _corridor.emergencyId == id;
     if ((_corridor.active || _pausePending) && !sameIdentity)
       throw StateError('Stop the current mission before changing identity.');
+    if (sameIdentity && !secure) {
+      _errorMessage = null;
+      if (_wsStatus != WsConnectionStatus.connected) {
+        _ws.connect(_backendHost, vehicleId: id);
+      }
+      notifyListeners();
+      return;
+    }
     if (sameIdentity &&
         (!secure || (secureReady && (token == null || token.isEmpty))))
       return;
@@ -277,7 +314,9 @@ class EmergencyController extends ChangeNotifier {
           !health.dbConnected ||
           !health.authenticationRequired) {
         throw StateError(
-          'Secure server unavailable or authentication not enabled.',
+          health.reachable
+              ? 'Server is not ready for secure pairing. Check authentication and database.'
+              : health.message,
         );
       }
     }
@@ -290,6 +329,7 @@ class EmergencyController extends ChangeNotifier {
     await _location.stopTracking();
     _realGpsEnabled = false;
     _lastGpsObserved = null;
+    _lastDeviceFix = null;
     _missionKnown = false;
     _clearLiveCorridor();
     if (!sameIdentity) {
@@ -369,21 +409,42 @@ class EmergencyController extends ChangeNotifier {
 
       DateTime? observedAt;
       if (_realGpsEnabled) {
-        final pos = await _location.getCurrentPosition();
-        if (pos != null) {
+        final cached = _lastDeviceFix;
+        final age = cached == null
+            ? null
+            : DateTime.now().toUtc().difference(cached.observedAt.toUtc());
+        final DeviceLocationResult? pos;
+        try {
+          pos =
+              age != null &&
+                  age >= const Duration(seconds: -5) &&
+                  age <= const Duration(seconds: 10)
+              ? cached
+              : await _location.getCurrentPosition();
+        } on TimeoutException {
+          throw StateError(
+            'GPS fix timed out. Enable location, move to a clear area while parked and retry.',
+          );
+        }
+        if (pos == null) throw StateError('Waiting for a fresh GPS fix.');
+        {
           lat = pos.latitude;
           lon = pos.longitude;
           heading = pos.heading;
           speed = pos.speedKmh;
           _gpsAccuracyM = pos.accuracyM;
           observedAt = pos.observedAt;
+          _lastDevicePosition = LatLng(pos.latitude, pos.longitude);
+          _lastDeviceFix = pos;
         }
       }
 
-      if (secureMode &&
+      if ((secureMode || _realGpsEnabled) &&
           (observedAt == null ||
-              DateTime.now().toUtc().difference(observedAt.toUtc()).inSeconds >
-                  10)) {
+              DateTime.now().toUtc().difference(observedAt.toUtc()) >
+                  const Duration(seconds: 10) ||
+              DateTime.now().toUtc().difference(observedAt.toUtc()) <
+                  const Duration(seconds: -5))) {
         throw StateError('Waiting for a fresh GPS fix.');
       }
       _calcTimeHistory.clear();
@@ -410,7 +471,7 @@ class EmergencyController extends ChangeNotifier {
       _applyLiveResponse(resp, active: true);
       if (secureMode && !_realGpsEnabled) await _requestMissionPause();
     } catch (e) {
-      _errorMessage = 'Start not confirmed: $e';
+      _errorMessage = 'Start not confirmed. ${operationError(e, _backendHost)}';
       if (secureMode) {
         _missionKnown = false;
         await refreshMissionState();
@@ -441,7 +502,7 @@ class EmergencyController extends ChangeNotifier {
         throw StateError('Server did not confirm mission stop.');
       if (_acceptMutation(result['stopped_at'])) _handleMissionStoppedState();
     } catch (e) {
-      _errorMessage = 'Stop not confirmed. Retry when connected: $e';
+      _errorMessage = 'Stop not confirmed. ${operationError(e, _backendHost)}';
       if (secureMode) {
         _missionKnown = false;
         _clearLiveCorridor();
@@ -466,6 +527,7 @@ class EmergencyController extends ChangeNotifier {
       _resumeRequested = _serverPaused;
       _localPause = false;
       _lastGpsObserved = null;
+      _lastDeviceFix = null;
       notifyListeners();
       await _location.startTracking(
         onPosition: (pos) async {
@@ -474,6 +536,8 @@ class EmergencyController extends ChangeNotifier {
                   !pos.observedAt.isAfter(_lastGpsObserved!)))
             return;
           _lastGpsObserved = pos.observedAt;
+          _lastDevicePosition = LatLng(pos.latitude, pos.longitude);
+          _lastDeviceFix = pos;
           _gpsAccuracyM = pos.accuracyM;
           // The device fix is not a server-confirmed corridor.
           if (!_corridor.active) {
@@ -512,7 +576,8 @@ class EmergencyController extends ChangeNotifier {
               }
             } catch (e) {
               if (_realGpsEnabled) {
-                _errorMessage = 'GPS update not confirmed: $e';
+                _errorMessage =
+                    'GPS update not confirmed. ${operationError(e, _backendHost)}';
                 _clearLiveCorridor();
                 notifyListeners();
               }
@@ -536,6 +601,7 @@ class EmergencyController extends ChangeNotifier {
       _realGpsEnabled = false;
       _resumeRequested = false;
       _lastGpsObserved = null;
+      _lastDeviceFix = null;
       if (_corridor.active && !_simEnabled) {
         _localPause = true;
         _clearLiveCorridor();
@@ -802,7 +868,8 @@ class EmergencyController extends ChangeNotifier {
       }
     } catch (e) {
       _simEnabled = false;
-      _errorMessage = 'Simulation control failed: $e';
+      _errorMessage =
+          'Simulation not confirmed. ${operationError(e, _backendHost)}';
     } finally {
       _busy = false;
       notifyListeners();

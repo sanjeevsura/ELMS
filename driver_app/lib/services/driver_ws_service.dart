@@ -29,6 +29,7 @@ class DriverWsService {
   Timer? _pingTimer;
   Timer? _reconnectTimer;
   DateTime? _pingSentAt;
+  DateTime? _lastPongAt;
   bool _shouldReconnect = false;
   int _backoffSeconds = 1;
   String? _currentHost;
@@ -78,6 +79,18 @@ class DriverWsService {
       }
       final channel = _connectSocket(uri);
       _channel = channel;
+      // web_socket_channel reports some connection failures on ready as well
+      // as the stream. Handle both paths so offline startup cannot surface an
+      // uncaught asynchronous exception. Never discard credentials for a
+      // transport-only failure.
+      unawaited(
+        channel.ready.then<void>(
+          (_) {},
+          onError: (Object _, StackTrace __) {
+            if (identical(_channel, channel)) _scheduleReconnect();
+          },
+        ),
+      );
       _sub = _channel!.stream.listen(
         (raw) {
           if (identical(_channel, channel)) _handleMessage(raw);
@@ -119,6 +132,7 @@ class DriverWsService {
           return;
         _ackTimer?.cancel();
         _acknowledged = true;
+        _lastPongAt = DateTime.now();
         _backoffSeconds = 1;
         _statusController.add(DriverWsStatus.connected);
         _sendPing();
@@ -131,6 +145,7 @@ class DriverWsService {
       }
       if (!_acknowledged) return;
       if (event == 'PONG') {
+        _lastPongAt = DateTime.now();
         if (_pingSentAt != null) {
           final ms = DateTime.now().difference(_pingSentAt!).inMilliseconds;
           _latencyController.add(ms < 1 ? 1 : ms);
@@ -143,6 +158,12 @@ class DriverWsService {
 
   void _sendPing() {
     if (_channel == null || !_acknowledged) return;
+    final lastPong = _lastPongAt;
+    if (lastPong != null &&
+        DateTime.now().difference(lastPong) > const Duration(seconds: 12)) {
+      _scheduleReconnect();
+      return;
+    }
     try {
       _pingSentAt = DateTime.now();
       _channel!.sink.add(
@@ -169,6 +190,8 @@ class DriverWsService {
   void _cleanupSocketOnly() {
     _ackTimer?.cancel();
     _acknowledged = false;
+    _lastPongAt = null;
+    _pingSentAt = null;
     _pingTimer?.cancel();
     _pingTimer = null;
     final channel = _channel;
@@ -176,7 +199,10 @@ class DriverWsService {
     _sub?.cancel();
     _sub = null;
     try {
-      channel?.sink.close();
+      channel?.sink.close().then<void>(
+        (_) {},
+        onError: (Object _, StackTrace __) {},
+      );
     } catch (_) {}
   }
 

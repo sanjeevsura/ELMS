@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'server_endpoint.dart';
+import 'connection_help.dart';
 
 class DriverHealthResult {
   const DriverHealthResult({
@@ -106,7 +107,7 @@ class DriverApiClient {
         reachable: false,
         dbConnected: false,
         latencyMs: sw.elapsedMilliseconds,
-        message: 'Unreachable: $e',
+        message: operationError(e, host),
       );
     }
   }

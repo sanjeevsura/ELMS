@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
@@ -62,15 +63,21 @@ class FakeLocation extends DriverLocationService {
   void Function(DriverLocationSample)? callback;
   void Function(String)? error;
   bool stopped = false;
+  bool failCurrent = false;
+  int currentRequests = 0;
   @override
-  Future<DriverLocationSample?> getCurrentPosition() async =>
-      DriverLocationSample(
-        latitude: 12.001,
-        longitude: 77.001,
-        heading: 90,
-        speedKmh: 30,
-        observedAt: DateTime.now().toUtc(),
-      );
+  Future<DriverLocationSample?> getCurrentPosition() async {
+    currentRequests++;
+    if (failCurrent) throw TimeoutException('synthetic GPS timeout');
+    return DriverLocationSample(
+      latitude: 12.001,
+      longitude: 77.001,
+      heading: 90,
+      speedKmh: 30,
+      observedAt: DateTime.now().toUtc(),
+    );
+  }
+
   @override
   Future<void> startTracking({
     required void Function(DriverLocationSample) onPosition,
@@ -112,6 +119,45 @@ void main() {
   });
 
   testWidgets(
+    'Joining uses a fresh streamed GPS fix without waiting on a second acquisition',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final gps = FakeLocation()..failCurrent = true;
+      final fix = DriverLocationSample(
+        latitude: 10,
+        longitude: 78,
+        heading: 90,
+        speedKmh: 0,
+        observedAt: DateTime.now().toUtc(),
+      );
+      Map<String, dynamic>? submitted;
+      final ctrl = DriverController(
+        wsService: FakeDriverWsService(),
+        locationService: gps,
+        audioHapticService: FakeAudioHapticService(),
+        pushService: WebSocketPushNotificationService(),
+        apiClient: DriverApiClient(
+          httpClient: MockClient((request) async {
+            if (request.url.path.endsWith('/register')) {
+              submitted = jsonDecode(request.body) as Map<String, dynamic>;
+            }
+            return http.Response('{}', 200);
+          }),
+        ),
+      );
+      await ctrl.initialize();
+      await ctrl.toggleLiveGps(true);
+      gps.callback!(fix);
+      await tester.pump();
+      await ctrl.connectVehicle('V102');
+      expect(gps.currentRequests, 0);
+      expect(submitted?['client_timestamp'], fix.observedAt.toIso8601String());
+      expect(ctrl.state.registered, isTrue);
+      ctrl.dispose();
+    },
+  );
+
+  testWidgets(
     'Driver Co-Pilot HUD renders V102 without overflow on standard and narrow screens',
     (tester) async {
       SharedPreferences.setMockInitialValues({
@@ -136,6 +182,20 @@ void main() {
         expect(find.text('CONNECT'), findsOneWidget);
       }
 
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(FlutterMap), const Offset(80, 0));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.location_searching), findsOneWidget);
+      await tester.tap(find.byTooltip('Recenter and follow'));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.my_location), findsOneWidget);
+      await tester.binding.setSurfaceSize(const Size(320, 640));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      tester.view.resetViewInsets();
+      await tester.pumpWidget(const SizedBox.shrink());
       controller.dispose();
     },
   );

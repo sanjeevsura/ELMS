@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 
 import '../core/theme/hud_theme.dart';
@@ -39,27 +37,33 @@ class MissionCommandDeck extends StatelessWidget {
         : HudColors.emerald;
     final expanded = controller.deckExpanded;
     final maxHeight =
-        MediaQuery.of(context).size.height * (expanded ? 0.55 : 0.36);
+        MediaQuery.of(context).size.height * (expanded ? 0.55 : 0.44);
 
     return ClipRRect(
       borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: Container(
-          constraints: BoxConstraints(maxHeight: maxHeight),
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-          decoration: BoxDecoration(
-            color: HudColors.surface.withValues(alpha: 0.93),
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-            border: const Border(
-              top: BorderSide(color: HudColors.border, width: 1.1),
-            ),
+      child: Container(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        decoration: BoxDecoration(
+          color: HudColors.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          border: const Border(
+            top: BorderSide(color: HudColors.border, width: 1.1),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Top Mission Status Bar + Expand/Collapse Control
-              InkWell(
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Top Mission Status Bar + Expand/Collapse Control
+            GestureDetector(
+              onVerticalDragEnd: (details) {
+                final velocity = details.primaryVelocity ?? 0;
+                if ((velocity < -100 && !expanded) ||
+                    (velocity > 100 && expanded)) {
+                  controller.toggleDeckExpanded();
+                }
+              },
+              child: InkWell(
                 onTap: controller.toggleDeckExpanded,
                 borderRadius: BorderRadius.circular(8),
                 child: Padding(
@@ -143,126 +147,128 @@ class MissionCommandDeck extends StatelessWidget {
                   ),
                 ),
               ),
+            ),
 
-              if (expanded && (!active || fresh))
-                Flexible(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.only(top: 8, bottom: 8),
-                    child: TelemetryPanel(
-                      corridor: fresh
-                          ? corridor
-                          : corridor.copyWith(
-                              active: false,
-                              clearMetrics: true,
-                            ),
-                      nearbyDelta: controller.nearbyDelta,
-                      resolvedObstructions: controller.resolvedObstructions,
-                      acknowledgedCount: controller.acknowledgedCount,
-                      pendingAckCount: controller.pendingAckCount,
-                      calcTimeHistory: fresh
-                          ? controller.calcTimeHistory
-                          : const [],
-                    ),
+            if (expanded && (!active || fresh))
+              Flexible(
+                child: SingleChildScrollView(
+                  physics: active
+                      ? const ClampingScrollPhysics()
+                      : const BouncingScrollPhysics(
+                          parent: AlwaysScrollableScrollPhysics(),
+                        ),
+                  padding: const EdgeInsets.only(top: 8, bottom: 8),
+                  child: TelemetryPanel(
+                    corridor: fresh
+                        ? corridor
+                        : corridor.copyWith(active: false, clearMetrics: true),
+                    nearbyDelta: controller.nearbyDelta,
+                    resolvedObstructions: controller.resolvedObstructions,
+                    acknowledgedCount: controller.acknowledgedCount,
+                    pendingAckCount: controller.pendingAckCount,
+                    calcTimeHistory: fresh
+                        ? controller.calcTimeHistory
+                        : const [],
                   ),
                 ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
+              ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: _SourceSwitchTile(
+                    label:
+                        controller.missionPhase == MissionPhase.paused &&
+                            !controller.realGpsEnabled
+                        ? 'Resume GPS'
+                        : 'Real GPS',
+                    sublabel: controller.realGpsEnabled
+                        ? (fresh ? 'LIVE FIX' : 'ACQUIRING')
+                        : controller.gpsStatus.permissionLabel,
+                    value: controller.realGpsEnabled,
+                    activeColor: HudColors.emerald,
+                    onChanged: controller.toggleRealGps,
+                  ),
+                ),
+                if (!controller.secureMode) ...[
+                  const SizedBox(width: 8),
                   Expanded(
                     child: _SourceSwitchTile(
-                      label:
-                          controller.missionPhase == MissionPhase.paused &&
-                              !controller.realGpsEnabled
-                          ? 'Resume GPS'
-                          : 'Real GPS',
-                      sublabel: controller.realGpsEnabled
-                          ? (fresh ? 'LIVE FIX' : 'ACQUIRING')
-                          : controller.gpsStatus.permissionLabel,
-                      value: controller.realGpsEnabled,
-                      activeColor: HudColors.emerald,
-                      onChanged: controller.toggleRealGps,
+                      label: 'Demo Traffic Sim',
+                      sublabel: controller.simEnabled
+                          ? '4 VEHICLES'
+                          : 'INDOOR DEMO',
+                      value: controller.simEnabled,
+                      activeColor: HudColors.amber,
+                      onChanged: controller.toggleSimulation,
                     ),
                   ),
-                  if (!controller.secureMode) ...[
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _SourceSwitchTile(
-                        label: 'Demo Traffic Sim',
-                        sublabel: controller.simEnabled
-                            ? '4 VEHICLES'
-                            : 'INDOOR DEMO',
-                        value: controller.simEnabled,
-                        activeColor: HudColors.amber,
-                        onChanged: controller.toggleSimulation,
-                      ),
-                    ),
-                  ],
                 ],
-              ),
-              const SizedBox(height: 6),
-              if (active && !fresh)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          controller.pausePending
-                              ? 'GPS off · server pause unconfirmed'
-                              : 'Guidance unavailable · do not rely on old corridor',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: HudColors.amber,
-                            fontWeight: FontWeight.w700,
-                          ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            if (active && !fresh)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        controller.pausePending
+                            ? 'GPS off · server pause unconfirmed'
+                            : 'Guidance unavailable · do not rely on old corridor',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: HudColors.amber,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                      if (controller.pausePending)
-                        TextButton(
-                          onPressed: controller.syncingMission
-                              ? null
-                              : controller.refreshMissionState,
-                          style: TextButton.styleFrom(
-                            minimumSize: const Size(56, 32),
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                          ),
-                          child: const Text(
-                            'Retry',
-                            style: TextStyle(fontSize: 11),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              if (!active && !controller.missionStatusKnown)
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: OutlinedButton.icon(
-                    onPressed: controller.syncingMission
-                        ? null
-                        : controller.paired
-                        ? controller.refreshMissionState
-                        : onOpenSettings,
-                    icon: const Icon(Icons.sync),
-                    label: Text(
-                      controller.syncingMission
-                          ? 'CHECKING MISSION'
-                          : controller.paired
-                          ? 'CHECK MISSION STATUS'
-                          : 'PAIR IN SETTINGS',
                     ),
-                  ),
-                )
-              else
-                MissionControlButton(
-                  active: active,
-                  busy: controller.busy,
-                  onStartPressed: onOpenMissionActivation,
-                  onStopConfirmed: controller.stopMission,
+                    if (controller.pausePending)
+                      TextButton(
+                        onPressed: controller.syncingMission
+                            ? null
+                            : controller.refreshMissionState,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(56, 32),
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                        ),
+                        child: const Text(
+                          'Retry',
+                          style: TextStyle(fontSize: 11),
+                        ),
+                      ),
+                  ],
                 ),
-            ],
-          ),
+              ),
+            if (!active && !controller.missionStatusKnown)
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: OutlinedButton.icon(
+                  onPressed: controller.syncingMission
+                      ? null
+                      : controller.paired
+                      ? controller.refreshMissionState
+                      : onOpenSettings,
+                  icon: const Icon(Icons.sync),
+                  label: Text(
+                    controller.syncingMission
+                        ? 'CHECKING MISSION'
+                        : controller.paired
+                        ? 'CHECK MISSION STATUS'
+                        : 'PAIR IN SETTINGS',
+                  ),
+                ),
+              )
+            else
+              MissionControlButton(
+                active: active,
+                busy: controller.busy,
+                onStartPressed: onOpenMissionActivation,
+                onStopConfirmed: controller.stopMission,
+              ),
+          ],
         ),
       ),
     );

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../core/theme/hud_theme.dart';
 import '../models/elms_models.dart';
@@ -18,6 +19,7 @@ class EmergencyMap extends StatefulWidget {
     required this.onToggleFollow,
     required this.onUserPan,
     required this.topOverlayInset,
+    this.previewPoint,
   });
 
   final EmergencyController controller;
@@ -26,6 +28,7 @@ class EmergencyMap extends StatefulWidget {
   final VoidCallback onToggleFollow;
   final VoidCallback onUserPan;
   final double topOverlayInset;
+  final LatLng? previewPoint;
 
   @override
   State<EmergencyMap> createState() => _EmergencyMapState();
@@ -158,7 +161,7 @@ class _EmergencyMapState extends State<EmergencyMap>
           children: [
             TileLayer(
               urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-              userAgentPackageName: 'com.elms.emergency',
+              userAgentPackageName: 'com.elms.emergency_app',
               key: ValueKey(_mapRetry),
               errorTileCallback: (_, _, _) => _mapTileFailed(),
               tileBuilder: (context, tileWidget, tile) {
@@ -202,6 +205,29 @@ class _EmergencyMapState extends State<EmergencyMap>
               ),
             MarkerLayer(
               markers: [
+                if (widget.previewPoint != null &&
+                    widget.previewPoint!.latitude.abs() <= 85)
+                  Marker(
+                    point: widget.previewPoint!,
+                    width: 80,
+                    height: 52,
+                    child: Column(
+                      children: [
+                        const Icon(
+                          Icons.place,
+                          color: HudColors.cyan,
+                          size: 32,
+                        ),
+                        Text(
+                          'PREVIEW',
+                          style: HudTextStyles.monoSm.copyWith(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 if (ctrl.missionDestination != null &&
                     ctrl.missionDestination!.latitude.abs() <= 85.0 &&
                     corridor.active)
@@ -263,46 +289,39 @@ class _EmergencyMapState extends State<EmergencyMap>
         ),
 
         if (_mapUnavailable)
-          Positioned.fill(
-            child: ColoredBox(
-              color: HudColors.background,
-              child: Align(
-                alignment: const Alignment(0, -0.30),
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.map_outlined,
+          Positioned(
+            top: widget.topOverlayInset + 64,
+            left: 12,
+            right: 70,
+            child: Material(
+              color: HudColors.surface.withValues(alpha: .96),
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'MAP UNAVAILABLE',
+                      style: TextStyle(
                         color: HudColors.amber,
-                        size: 30,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
                       ),
-                      const Text(
-                        'MAP UNAVAILABLE',
-                        style: TextStyle(
-                          color: HudColors.amber,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 13,
-                        ),
-                      ),
-                      const Text(
-                        'Road tiles could not load. Corridor status remains in the command deck.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: HudColors.textSecondary,
-                          fontSize: 12,
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () => setState(() {
-                          _mapRetry++;
-                          _mapUnavailable = false;
-                        }),
-                        child: const Text('Retry map'),
-                      ),
-                    ],
-                  ),
+                    ),
+                    const Text(
+                      'Road tiles missing. Schematic only.',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() {
+                        _mapRetry++;
+                        _mapUnavailable = false;
+                      }),
+                      child: const Text('Retry map'),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -327,24 +346,23 @@ class _EmergencyMapState extends State<EmergencyMap>
         ),
 
         // Floating Map Control Rail (right side)
-        if (!_mapUnavailable)
-          Positioned(
-            top: widget.topOverlayInset + 10,
-            right: 12,
-            child: _FloatingMapControls(
-              followEmergency: widget.followEmergency,
-              layerLabel: ctrl.mapLayer.label,
-              onToggleFollow: widget.onToggleFollow,
-              onRecenter: () {
-                try {
-                  widget.mapController.move(corridor.emergencyLocation, 16.5);
-                } catch (_) {}
-              },
-              onZoomIn: () => _zoomBy(0.8),
-              onZoomOut: () => _zoomBy(-0.8),
-              onCycleLayer: ctrl.cycleMapLayer,
-            ),
+        Positioned(
+          top: widget.topOverlayInset + 10,
+          right: 12,
+          child: _FloatingMapControls(
+            followEmergency: widget.followEmergency,
+            layerLabel: ctrl.mapLayer.label,
+            onToggleFollow: widget.onToggleFollow,
+            onRecenter: () {
+              try {
+                widget.mapController.move(corridor.emergencyLocation, 16.5);
+              } catch (_) {}
+            },
+            onZoomIn: () => _zoomBy(0.8),
+            onZoomOut: () => _zoomBy(-0.8),
+            onCycleLayer: ctrl.cycleMapLayer,
           ),
+        ),
       ],
     );
   }
@@ -437,7 +455,9 @@ class _ExpandableCoordPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final sourceLabel = simEnabled
         ? 'SIMULATION'
-        : (!hasKnownPosition
+        : (corridorFresh && !realGpsEnabled
+              ? 'DEMO POSITION'
+              : !hasKnownPosition
               ? 'NO FIX'
               : corridorFresh
               ? 'LIVE GPS'

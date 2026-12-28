@@ -77,6 +77,20 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
               : 'Private demo requires a local host or IP.',
         );
       }
+      if (!_secure) {
+        final result = await widget.controller.testBackendConnection(host);
+        if (!mounted) return;
+        setState(() => _testResult = result);
+        if (!result.reachable ||
+            !result.dbConnected ||
+            result.authenticationRequired) {
+          throw StateError(
+            result.reachable && result.authenticationRequired
+                ? 'This server requires Secure mode.'
+                : result.message,
+          );
+        }
+      }
       await widget.controller.updateBackendHost(
         host,
         token: _secure ? _tokenController.text.trim() : null,
@@ -106,6 +120,9 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: SingleChildScrollView(
+          physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics(),
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -226,6 +243,13 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
                 ),
               ),
               const SizedBox(height: 8),
+              if (!_secure)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    'On a real phone, use the private Wi-Fi address of the computer running ELMS (same network). 10.0.2.2 works only in the emulator. For live use, pair to a configured HTTPS server.',
+                  ),
+                ),
               if (!_secure)
                 Wrap(
                   spacing: 8,
