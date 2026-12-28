@@ -10,6 +10,13 @@ import 'corridor_overlay.dart';
 import 'directional_cone.dart';
 import 'radar_pulse.dart';
 
+/// Show the provisioned or selected response agency, not a generic hospital.
+IconData commandEmergencyMapIcon(EmergencyType type) => switch (type) {
+  EmergencyType.ambulance => Icons.medical_services_outlined,
+  EmergencyType.fire => Icons.local_fire_department_outlined,
+  EmergencyType.police => Icons.local_police_outlined,
+};
+
 class EmergencyMap extends StatefulWidget {
   const EmergencyMap({
     super.key,
@@ -270,6 +277,7 @@ class _EmergencyMapState extends State<EmergencyMap>
                     alignment: Alignment.center,
                     child: _EmergencyUnitMarker(
                       vehicleId: corridor.emergencyId,
+                      emergencyType: ctrl.emergencyType,
                       headingDeg: corridor.heading,
                       active: ctrl.corridorFresh,
                       showHeading:
@@ -371,12 +379,14 @@ class _EmergencyMapState extends State<EmergencyMap>
 class _EmergencyUnitMarker extends StatelessWidget {
   const _EmergencyUnitMarker({
     required this.vehicleId,
+    required this.emergencyType,
     required this.headingDeg,
     required this.active,
     this.showHeading = true,
   });
 
   final String vehicleId;
+  final EmergencyType emergencyType;
   final double headingDeg;
   final bool active;
   final bool showHeading;
@@ -399,7 +409,10 @@ class _EmergencyUnitMarker extends StatelessWidget {
             border: Border.all(color: Colors.white, width: 2.0),
           ),
           child: Icon(
-            active ? Icons.local_hospital_rounded : Icons.navigation_rounded,
+            active
+                ? commandEmergencyMapIcon(emergencyType)
+                : Icons.navigation_rounded,
+            key: const ValueKey('command-map-agency-icon'),
             size: 15,
             color: active ? Colors.white : HudColors.background,
           ),

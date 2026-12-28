@@ -17,6 +17,7 @@ import 'package:driver_app/services/driver_ws_service.dart';
 import 'package:driver_app/services/driver_api_client.dart';
 import 'package:driver_app/services/push_notification_service.dart';
 import 'package:driver_app/widgets/action_banner.dart';
+import 'package:driver_app/screens/driver_dashboard_screen.dart';
 
 class FakeDriverWsService extends DriverWsService {
   final testEvents = StreamController<Map<String, dynamic>>.broadcast();
@@ -46,7 +47,14 @@ class FakeAudioHapticService extends AudioHapticService {
   Future<void> initialize() async {}
 
   @override
-  Future<void> triggerForAction(String action) async {
+  Future<void> triggerForAction(
+    String action, {
+    String direction = 'UNKNOWN',
+    String vehicleType = 'UNKNOWN',
+    bool multiple = false,
+    bool citizen = false,
+    DateTime? deadline,
+  }) async {
     if (action != 'NO_ALERT') {
       triggerCount++;
     }
@@ -95,7 +103,41 @@ class FakeLocation extends DriverLocationService {
 }
 
 void main() {
+  test('Map uses the correct advisory agency symbol and unknown fallback', () {
+    expect(driverEmergencyMapIcon('AMBULANCE'), Icons.medical_services_outlined);
+    expect(driverEmergencyMapIcon('FIRE'), Icons.local_fire_department_outlined);
+    expect(driverEmergencyMapIcon('POLICE'), Icons.local_police_outlined);
+    expect(driverEmergencyMapIcon('UNKNOWN'), Icons.warning_amber_rounded);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets(
+    'Citizen mode can be selected before joining; no server required',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final ctrl = DriverController(
+        wsService: FakeDriverWsService(),
+        audioHapticService: FakeAudioHapticService(),
+        pushService: WebSocketPushNotificationService(),
+      );
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(ElmsDriverApp(controller: ctrl));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Citizen'));
+      await tester.pumpAndSettle();
+      expect(ctrl.citizenMode, isTrue);
+      expect(find.text('ELMS CITIZEN'), findsOneWidget);
+      expect(find.text('ELMS DRIVE'), findsNothing);
+      expect(
+        (await SharedPreferences.getInstance()).getBool('elms_citizen_mode'),
+        isTrue,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      ctrl.dispose();
+    },
+  );
 
   test('DriverAlertEntry round-trip serialization works cleanly', () {
     const entry = DriverAlertEntry(
@@ -201,7 +243,7 @@ void main() {
   );
 
   testWidgets(
-    'ActionBanner displays MOVE LEFT WHEN SAFE and acknowledge button cleanly',
+    'ActionBanner displays EMERGENCY VEHICLE NEARBY and acknowledge button cleanly',
     (tester) async {
       SharedPreferences.setMockInitialValues({
         'elms_driver_backend_host': '10.0.2.2:8000',
@@ -408,7 +450,7 @@ void main() {
       };
       ws.testEvents.add(event);
       await tester.pump();
-      expect(find.text('MOVE LEFT WHEN SAFE'), findsOneWidget);
+      expect(find.text('EMERGENCY VEHICLE NEARBY'), findsOneWidget);
       expect(find.text('ACKNOWLEDGE RECEIPT'), findsOneWidget);
       expect(audio.triggerCount, 1);
 
@@ -418,7 +460,7 @@ void main() {
         'emergency_id': 'AMB_OTHER',
       });
       await tester.pump();
-      expect(find.text('MOVE LEFT WHEN SAFE'), findsOneWidget);
+      expect(find.text('EMERGENCY VEHICLE NEARBY'), findsOneWidget);
       await tester.pump(const Duration(seconds: 3));
       expect(find.text('GUIDANCE EXPIRED'), findsOneWidget);
       expect(find.text('ACKNOWLEDGE RECEIPT'), findsNothing);
@@ -507,19 +549,19 @@ void main() {
           };
       ws.testEvents.add(event('MOVE_LEFT_WHEN_SAFE', 0, 'OBSTRUCTING'));
       await tester.pump();
-      expect(find.text('MOVE LEFT WHEN SAFE'), findsOneWidget);
+      expect(find.text('EMERGENCY VEHICLE NEARBY'), findsOneWidget);
       expect(controller.state.emergencyLocation, isNotNull);
       ws.testEvents.add(event('GENERAL_WARNING', 1, 'MULTIPLE_EMERGENCIES'));
       await tester.pumpAndSettle();
       expect(controller.state.assignedAction, 'GENERAL_WARNING');
       expect(controller.state.safetyStatus, 'MULTIPLE_EMERGENCIES');
       expect(find.text('MULTIPLE EMERGENCY VEHICLES'), findsOneWidget);
-      expect(find.text('MOVE LEFT WHEN SAFE'), findsNothing);
+      expect(find.text('EMERGENCY VEHICLE NEARBY'), findsNothing);
       expect(controller.state.emergencyLocation, isNull);
       expect(controller.state.corridorPolygon, isEmpty);
       ws.testEvents.add(event('MOVE_RIGHT_WHEN_SAFE', 2, 'OBSTRUCTING'));
       await tester.pumpAndSettle();
-      expect(find.text('MOVE RIGHT WHEN SAFE'), findsOneWidget);
+      expect(find.text('EMERGENCY VEHICLE NEARBY'), findsOneWidget);
       ws.testEvents.add({
         'event': 'MISSION_PAUSED',
         'emergency_id': 'AMB001',
@@ -530,7 +572,7 @@ void main() {
       expect(controller.state.corridorPolygon, isEmpty);
       ws.testEvents.add(event('MOVE_RIGHT_WHEN_SAFE', 4, 'OBSTRUCTING'));
       await tester.pumpAndSettle();
-      expect(find.text('MOVE RIGHT WHEN SAFE'), findsOneWidget);
+      expect(find.text('EMERGENCY VEHICLE NEARBY'), findsOneWidget);
       await tester.pump(const Duration(seconds: 6));
       expect(find.text('GUIDANCE EXPIRED'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -659,7 +701,9 @@ void main() {
       await ctrl.toggleLiveGps(true);
       await ctrl.connectVehicle('V123');
       expect(registers, 0); // enabling device GPS alone is not consent
+      expect(ctrl.liveGpsEnabled, isFalse);
       await ctrl.toggleShareLocation(true);
+      await ctrl.toggleLiveGps(true);
       await ctrl.connectVehicle('V123');
       expect(registers, 1);
       expect(ctrl.state.registered, isTrue);

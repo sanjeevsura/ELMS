@@ -41,6 +41,18 @@ def dismiss_system_permission(tree):
         )
     ]
     if not permission_nodes:
+        # A cold Android emulator can display a Pixel Launcher ANR above
+        # the app's first-run permission prompt. Dismiss ONLY this known
+        # host-system dialog; never dismiss an ELMS ANR or crash.
+        launcher_anr = any("pixel launcher isn't responding" in n.get("text", "").casefold() for n in nodes)
+        if launcher_anr:
+            close = next((n for n in nodes if n.get("text", "").casefold() == "close app"
+                          and n.get("package", "") == "android"), None)
+            if close is not None:
+                print("Disposable emulator Pixel Launcher ANR; closing launcher only")
+                tap(close)
+                time.sleep(2)
+                return True
         return False
     text = " ".join(n.get("text", "") for n in permission_nodes).casefold()
     if "notification" in text:
@@ -84,7 +96,7 @@ def tap(node):
     adb("shell", "input", "tap", str((bounds[0] + bounds[2]) // 2), str((bounds[1] + bounds[3]) // 2))
 
 
-def enter_search(needle):
+def enter_search(needle, query="Madurai", expected="Mapped hospital"):
     tree = snapshot()
     editable = [n for n in tree.iter("node") if n.get("class") == "android.widget.EditText"]
     if not editable:
@@ -92,14 +104,15 @@ def enter_search(needle):
         tap(wait_node("Town, village or hospital" if needle == "driver" else "Type town, village or hospital"))
     else:
         tap(editable[0])
-    adb("shell", "input", "text", "Madurai")
+    adb("shell", "input", "keyevent", "123", *(["67"] * 64))
+    adb("shell", "input", "text", query.replace(" ", "%s"))
     time.sleep(1)
     # Close the keyboard only when it is shown, ensuring search results fit
     # a compact device. Do not press Back on an already-hidden keyboard.
     if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
         adb("shell", "input", "keyevent", "4")
     # Require an actual result, not merely the editable search query.
-    wait_node("Mapped hospital", timeout=60, exclude_edit=True)
+    wait_node(expected, timeout=60, exclude_edit=True)
 
 
 def main():
@@ -109,6 +122,10 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     adb("shell", "input", "keyevent", "82")
+    # Stop the idle launcher before foreground launch. It is unrelated to ELMS
+    # but may become unresponsive while a fresh AVD initializes in CI.
+    adb("shell", "am", "force-stop", "com.google.android.apps.nexuslauncher")
+    time.sleep(3)
     for role, title, search_label in [
         ("driver", "ELMS DRIVE", "Search places when parked"),
         ("emergency", "ELMS", "Search places"),
@@ -119,7 +136,7 @@ def main():
         print(adb("install", str(apk), timeout=90))
         adb("logcat", "-c")
         print(adb("shell", "am", "start", "-W", "-n", package + "/.MainActivity"))
-        wait_node(title, timeout=45)
+        wait_node(title, timeout=75)
         pid = adb("shell", "pidof", package).strip().split()[0]
         (args.output / f"{role}-startup.png").write_bytes(adb("exec-out", "screencap", "-p", binary=True))
         tap(wait_node(search_label, timeout=60))
@@ -128,6 +145,10 @@ def main():
         wait_node("Search places" if role == "driver" else "Places & hospitals")
         enter_search(role)
         (args.output / f"{role}-search.png").write_bytes(adb("exec-out", "screencap", "-p", binary=True))
+        enter_search(role, "Madurai Airport Fire Station", "Mapped fire station")
+        (args.output / f"{role}-fire-station.png").write_bytes(adb("exec-out", "screencap", "-p", binary=True))
+        enter_search(role, "Anna Nagar Police Station", "Mapped police station")
+        (args.output / f"{role}-police-station.png").write_bytes(adb("exec-out", "screencap", "-p", binary=True))
         # A named hospital result proves the bundled map directory loaded,
         # not merely that the field accepted typed text.
         assert adb("shell", "pidof", package).strip().split()[0] == pid
@@ -135,7 +156,7 @@ def main():
         (args.output / f"{role}-log.txt").write_text(logs)
         assert "FATAL EXCEPTION" not in logs
         assert "Unhandled Exception" not in logs
-        print(f"{role}: actual APK installed, launched and offline map search returned hospital results")
+        print(f"{role}: actual APK installed, launched and offline map search returned hospital, fire and police station results")
         adb("shell", "am", "force-stop", package)
 
 if __name__ == "__main__":

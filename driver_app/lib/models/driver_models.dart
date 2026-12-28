@@ -15,6 +15,8 @@ class DriverAlertEntry {
     required this.timestamp,
     this.acknowledged = false,
     this.ackRoundtripMs,
+    this.emergencyType = "UNKNOWN",
+    this.sourceDirection = "UNKNOWN",
   });
 
   final String alertId;
@@ -28,6 +30,8 @@ class DriverAlertEntry {
   final String timestamp;
   final bool acknowledged;
   final double? ackRoundtripMs;
+  final String emergencyType;
+  final String sourceDirection;
 
   DriverAlertEntry copyWith({bool? acknowledged, double? ackRoundtripMs}) {
     return DriverAlertEntry(
@@ -42,11 +46,15 @@ class DriverAlertEntry {
       timestamp: timestamp,
       acknowledged: acknowledged ?? this.acknowledged,
       ackRoundtripMs: ackRoundtripMs ?? this.ackRoundtripMs,
+      emergencyType: emergencyType,
+      sourceDirection: sourceDirection,
     );
   }
 
   Map<String, dynamic> toJson() => {
     'alert_id': alertId,
+    'emergency_type': emergencyType,
+    'source_direction': sourceDirection,
     'emergency_id': emergencyId,
     'assigned_action': action,
     'distance_m': distanceM,
@@ -62,6 +70,8 @@ class DriverAlertEntry {
   factory DriverAlertEntry.fromJson(Map<String, dynamic> json) {
     return DriverAlertEntry(
       alertId: json['alert_id'] as String? ?? 'LOCAL',
+      emergencyType: json['emergency_type'] as String? ?? 'UNKNOWN',
+      sourceDirection: json['source_direction'] as String? ?? 'UNKNOWN',
       emergencyId: json['emergency_id'] as String? ?? 'AMB001',
       action:
           (json['assigned_action'] ?? json['action']) as String? ?? 'NO_ALERT',
@@ -105,6 +115,9 @@ class DriverGuidanceState {
     required this.signedLateralOffsetM,
     required this.reason,
     this.guidanceStatus = "UNAVAILABLE",
+    this.emergencyType = "UNKNOWN",
+    this.sourceDirection = "UNKNOWN",
+    this.citizenMode = false,
     this.activeEmergencyId,
     this.activeAlertId,
     this.acknowledged = false,
@@ -129,6 +142,9 @@ class DriverGuidanceState {
   final double signedLateralOffsetM;
   final String reason;
   final String guidanceStatus;
+  final String emergencyType;
+  final String sourceDirection;
+  final bool citizenMode;
   final String? activeEmergencyId;
   final String? activeAlertId;
   final bool acknowledged;
@@ -178,6 +194,9 @@ class DriverGuidanceState {
     double? signedLateralOffsetM,
     String? reason,
     String? guidanceStatus,
+    String? emergencyType,
+    String? sourceDirection,
+    bool? citizenMode,
     String? activeEmergencyId,
     String? activeAlertId,
     bool? acknowledged,
@@ -204,6 +223,13 @@ class DriverGuidanceState {
       signedLateralOffsetM: signedLateralOffsetM ?? this.signedLateralOffsetM,
       reason: reason ?? this.reason,
       guidanceStatus: guidanceStatus ?? this.guidanceStatus,
+      emergencyType: (clearEmergency || clearGeometry)
+          ? "UNKNOWN"
+          : (emergencyType ?? this.emergencyType),
+      citizenMode: citizenMode ?? this.citizenMode,
+      sourceDirection: (clearEmergency || clearGeometry)
+          ? "UNKNOWN"
+          : (sourceDirection ?? this.sourceDirection),
       activeEmergencyId: clearEmergency
           ? null
           : (activeEmergencyId ?? this.activeEmergencyId),

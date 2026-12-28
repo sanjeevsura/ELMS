@@ -50,6 +50,8 @@ def resolve_decisions(decisions: list[dict], now: datetime) -> dict | None:
             "corridor_polygon": None,
             "predicted_path": [],
             "emergency_location": None,
+            "source_direction": "UNKNOWN",
+            "emergency_type": "UNKNOWN",
         })
     payload["guidance_emergency_ids"] = ids
     payload["guidance_valid_until"] = utc_iso(expiration)
@@ -91,7 +93,9 @@ async def publish_vehicle_guidance(db: Any, notifier: Any, vehicle_id: str, acti
         alert_id = f"ALT-{uuid4().hex[:12].upper()}"
         await db.alerts.insert_one({
             "alert_id": alert_id, "emergency_id": primary_id, "emergency_ids": ids,
-            "vehicle_id": vehicle_id, "assigned_action": action, "previous_action": old_action,
+            "vehicle_id": vehicle_id, "emergency_type": payload.get("emergency_type", "UNKNOWN"),
+            "source_direction": payload.get("source_direction", "UNKNOWN"),
+            "participant_mode": payload.get("participant_mode", "DRIVER"), "assigned_action": action, "previous_action": old_action,
             "reason": payload["reason"], "obstruction_score": payload["obstruction_score"],
             "distance_m": payload["distance_m"], "lateral_offset_m": payload["lateral_offset_m"],
             "eta_seconds": payload["eta_seconds"], "safety_status": payload["safety_status"],

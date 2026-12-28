@@ -7,6 +7,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_haptic_service.dart';
+import '../models/road_advisory.dart';
 
 /// Reject missing, malformed or expired deadlines before playing any advisory.
 DateTime? parseGuidanceDeadline(Object? raw, {DateTime? now}) {
@@ -51,60 +52,90 @@ const String elmsCriticalChannelName = 'ELMS Critical Corridor Alerts';
 const AndroidNotificationChannel _elmsChannel = AndroidNotificationChannel(
   elmsCriticalChannelId,
   elmsCriticalChannelName,
-  description: 'High-priority emergency lane clearance advisories.',
+  description: 'High-priority emergency vehicle advisories.',
   importance: Importance.max,
   playSound: true,
   enableVibration: true,
 );
 
+// Stable across the foreground and Firebase background isolates/processes.
+int notificationIdForAlert(String alertId) {
+  var hash = 0;
+  for (final unit in alertId.codeUnits) {
+    hash = ((hash * 31) + unit) & 0x7fffffff;
+  }
+  return hash;
+}
+
+AndroidNotificationChannel roadAlertChannel({
+  required bool sound,
+  required bool haptic,
+}) => AndroidNotificationChannel(
+  'elms_road_v17_${sound ? "sound" : "silent"}_${haptic ? "vibrate" : "still"}',
+  'ELMS road alerts (${sound ? "sound" : "quiet"}, ${haptic ? "vibration" : "no vibration"})',
+  description: 'Emergency vehicle awareness. Respect device audio settings.',
+  importance: Importance.high,
+  playSound: sound,
+  enableVibration: haptic,
+);
+
 @pragma('vm:entry-point')
 Future<void> elmsFirebaseBackgroundHandler(RemoteMessage message) async {
   try {
-    if (Firebase.apps.isEmpty) {
-      await Firebase.initializeApp();
-    }
-  } catch (e) {
-    debugPrint('Background Firebase init skipped: $e');
-  }
-
-  final data = message.data;
-  final deadline = parseGuidanceDeadline(data['guidance_valid_until']);
-  if (deadline == null || !await canPresentPush(data)) return;
-  final action = data['action']?.toString() ?? 'NO_ALERT';
-  final emergencyId = data['emergency_id']?.toString() ?? 'AMB001';
-  final distM = data['distance_m']?.toString() ?? '--';
-  final etaS = data['eta_s']?.toString() ?? '--';
-
-  final plugin = FlutterLocalNotificationsPlugin();
-  const initSettings = InitializationSettings(
-    android: AndroidInitializationSettings('@mipmap/ic_launcher'),
-  );
-  await plugin.initialize(initSettings);
-  await plugin
-      .resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin
-      >()
-      ?.createNotificationChannel(_elmsChannel);
-
-  if (action != 'NO_ALERT' &&
-      deadline.isAfter(DateTime.now().toUtc()) &&
-      await canPresentPush(data)) {
-    final notificationId = emergencyId.hashCode ^ action.hashCode;
+    if (Firebase.apps.isEmpty) await Firebase.initializeApp();
+    final data = message.data;
+    final deadline = parseGuidanceDeadline(data['guidance_valid_until']);
+    final id = data['alert_id']?.toString();
+    // The legacy private demo has no revocable participation marker. Never
+    // present background alerts from this mode.
+    if (deadline == null ||
+        id == null ||
+        id.isEmpty ||
+        data['participation_id'] == null ||
+        !await canPresentPush(data))
+      return;
+    final advisory = RoadAdvisory(
+      action: data['action']?.toString() ?? 'NO_ALERT',
+      vehicleType: data['emergency_type']?.toString() ?? 'UNKNOWN',
+      direction: data['source_direction']?.toString() ?? 'UNKNOWN',
+      multiple: data['safety_status'] == 'MULTIPLE_EMERGENCIES',
+      citizen: data['participant_mode'] == 'CITIZEN',
+    );
+    if (!advisory.actionable) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final sound = prefs.getBool(alertSoundPreference) ?? true;
+    final haptic = prefs.getBool(alertHapticsPreference) ?? true;
+    final language = prefs.getString(alertLanguagePreference) ?? "en";
+    final channel = roadAlertChannel(sound: sound, haptic: haptic);
+    final plugin = FlutterLocalNotificationsPlugin();
+    await plugin.initialize(
+      const InitializationSettings(
+        android: AndroidInitializationSettings('ic_elms_notification'),
+      ),
+    );
+    await plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >()
+        ?.createNotificationChannel(channel);
+    if (!deadline.isAfter(DateTime.now().toUtc()) ||
+        !await canPresentPush(data))
+      return;
+    final notificationId = notificationIdForAlert(id);
     await plugin.show(
       notificationId,
-      data['safety_status'] == 'MULTIPLE_EMERGENCIES'
-          ? 'ELMS · Multiple emergency vehicles'
-          : (message.notification?.title ??
-                'ELMS $emergencyId: ${action.replaceAll('_', ' ')}'),
-      message.notification?.body ?? 'Dist ${distM}m · ETA ${etaS}s',
+      'ELMS · ${advisory.typeLabel}',
+      language == "en" ? advisory.notificationBody : advisory.spoken(language),
       NotificationDetails(
         android: AndroidNotificationDetails(
-          elmsCriticalChannelId,
-          elmsCriticalChannelName,
-          importance: Importance.max,
-          priority: Priority.max,
-          enableVibration: true,
-          playSound: true,
+          channel.id,
+          channel.name,
+          importance: Importance.high,
+          priority: Priority.high,
+          enableVibration: haptic,
+          playSound: sound,
+          onlyAlertOnce: true,
           timeoutAfter: deadline
               .difference(DateTime.now().toUtc())
               .inMilliseconds
@@ -113,13 +144,12 @@ Future<void> elmsFirebaseBackgroundHandler(RemoteMessage message) async {
         ),
       ),
     );
-
-    if (!await canPresentPush(data)) {
-      await plugin.cancel(notificationId);
-      return;
-    }
-    final audioHaptic = AudioHapticService();
-    await audioHaptic.triggerForAction(action);
+    if (!await canPresentPush(data)) await plugin.cancel(notificationId);
+    // Do not speak from a detached Firebase isolate: Android audio focus may
+    // be denied, and an expired utterance could distract a driver. A live
+    // opted-in foreground location session can speak via the main engine.
+  } catch (e) {
+    debugPrint('Background alert unavailable: $e');
   }
 }
 
@@ -134,6 +164,7 @@ abstract class PushNotificationService {
   Future<void> notify({
     required String title,
     required String body,
+    String? alertId,
     required DateTime validUntil,
     String? participationId,
     String? vehicleId,
@@ -178,7 +209,7 @@ class FcmPushNotificationService implements PushNotificationService {
 
     try {
       const initSettings = InitializationSettings(
-        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        android: AndroidInitializationSettings('ic_elms_notification'),
       );
       await _local.initialize(initSettings);
       final androidLocal = _local
@@ -202,7 +233,7 @@ class FcmPushNotificationService implements PushNotificationService {
         alert: true,
         badge: true,
         sound: true,
-        criticalAlert: true,
+        criticalAlert: false,
       );
 
       _currentToken = await messaging.getToken();
@@ -233,6 +264,7 @@ class FcmPushNotificationService implements PushNotificationService {
   Future<void> notify({
     required String title,
     required String body,
+    String? alertId,
     required DateTime validUntil,
     String? participationId,
     String? vehicleId,
@@ -246,19 +278,29 @@ class FcmPushNotificationService implements PushNotificationService {
     };
     if (remaining <= 0 || !await canPresentPush(consent)) return;
     try {
-      final notificationId = title.hashCode ^ body.hashCode;
+      final channel = roadAlertChannel(sound: false, haptic: false);
+      await _local
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >()
+          ?.createNotificationChannel(channel);
+      if (!validUntil.isAfter(DateTime.now().toUtc()) ||
+          !await canPresentPush(consent))
+        return;
+      final notificationId = notificationIdForAlert(alertId ?? '$title:$body');
       await _local.show(
         notificationId,
         title,
         body,
         NotificationDetails(
           android: AndroidNotificationDetails(
-            elmsCriticalChannelId,
-            elmsCriticalChannelName,
-            importance: Importance.max,
-            priority: Priority.max,
-            enableVibration: true,
-            playSound: true,
+            channel.id,
+            channel.name,
+            importance: Importance.high,
+            priority: Priority.high,
+            enableVibration: false,
+            playSound: false,
+            onlyAlertOnce: true,
             timeoutAfter: remaining.clamp(1, 2147483647).toInt(),
           ),
         ),
@@ -307,6 +349,7 @@ class WebSocketPushNotificationService implements PushNotificationService {
   Future<void> notify({
     required String title,
     required String body,
+    String? alertId,
     required DateTime validUntil,
     String? participationId,
     String? vehicleId,

@@ -76,7 +76,28 @@ void main() {
             .any((p) => p.name.toLowerCase().contains('madurai')),
         isTrue,
       );
-      final nearby = directory.nearbyHospitals(const LatLng(9.9252, 78.1198));
+      final center = const LatLng(9.9252, 78.1198);
+      for (final kind in ['fire_station', 'police']) {
+        final facilities = directory.nearbyFacilities(center, kind: kind);
+        expect(facilities, isNotEmpty);
+        expect(
+          facilities.every((f) => f.place.kind == kind && f.distanceM <= 50000),
+          isTrue,
+        );
+      }
+      expect(
+        directory
+            .search('Madurai Airport Fire Station')
+            .any((p) => p.kind == 'fire_station'),
+        isTrue,
+      );
+      expect(
+        directory
+            .search('Anna Nagar Police Station')
+            .any((p) => p.kind == 'police'),
+        isTrue,
+      );
+      final nearby = directory.nearbyHospitals(center);
       expect(nearby, isNotEmpty);
       expect(
         nearby.every((p) => p.place.isHospital && p.distanceM <= 50000),

@@ -121,6 +121,7 @@ class DriverApiClient {
     required double speedKmh,
     required bool locationSharing,
     String? fcmToken,
+    bool citizenMode = false,
     DateTime? observedAt,
     String? participationId,
   }) async {
@@ -134,7 +135,8 @@ class DriverApiClient {
         'longitude': longitude,
         'heading': heading,
         'speed_kmh': speedKmh,
-        'vehicle_type': 'CAR',
+        'vehicle_type': citizenMode ? 'PEDESTRIAN_OR_PASSENGER' : 'CAR',
+        'participant_mode': citizenMode ? 'CITIZEN' : 'DRIVER',
         if (observedAt != null)
           'client_timestamp': observedAt.toUtc().toIso8601String(),
         'location_sharing': locationSharing,

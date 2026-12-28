@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Literal, Any, Dict, List, Optional
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -38,6 +38,7 @@ class SafetyStatus(str, Enum):
     OUT_OF_RANGE = "OUT_OF_RANGE"
     ADJACENT_SAFE = "ADJACENT_SAFE"
     PRIVACY_FALLBACK = "PRIVACY_FALLBACK"
+    CITIZEN_AWARENESS = "CITIZEN_AWARENESS"
     BEYOND_PREDICTION = "BEYOND_PREDICTION"
     OBSTRUCTING = "OBSTRUCTING"
     CRITICAL_PROXIMITY = "CRITICAL_PROXIMITY"
@@ -188,6 +189,7 @@ class VehicleRegisterRequest(BaseModel):
     heading: float = Field(default=0.0)
     speed_kmh: float = Field(default=0.0, ge=0.0)
     vehicle_type: str = Field(default="CAR", max_length=32)
+    participant_mode: Literal["DRIVER", "CITIZEN"] = "DRIVER"
     client_timestamp: Optional[str] = None
     location_sharing: bool = True
     participation_consent: Optional[bool] = None

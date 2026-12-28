@@ -26,12 +26,23 @@ class DriverLocationService {
   Timer? _watchdog;
   int _generation = 0;
 
-  static LocationSettings trackingSettings() {
+  bool keepRunningInBackground = false;
+
+  static LocationSettings trackingSettings({bool foregroundSession = false}) {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       return AndroidSettings(
         accuracy: LocationAccuracy.bestForNavigation,
         distanceFilter: 0,
         intervalDuration: const Duration(seconds: 1),
+        foregroundNotificationConfig: foregroundSession
+            ? const ForegroundNotificationConfig(
+                notificationTitle: "ELMS live location",
+                notificationText:
+                    "Location sharing is active. Open ELMS to stop.",
+                notificationChannelName: "ELMS location session",
+                setOngoing: true,
+              )
+            : null,
       );
     }
     return const LocationSettings(
@@ -114,8 +125,11 @@ class DriverLocationService {
       onError('GPS stream error: $error');
     }
 
-    _sub = Geolocator.getPositionStream(locationSettings: trackingSettings())
-        .listen(deliver, onError: fail);
+    _sub = Geolocator.getPositionStream(
+      locationSettings: trackingSettings(
+        foregroundSession: keepRunningInBackground,
+      ),
+    ).listen(deliver, onError: fail);
     // Some devices suppress callbacks even at zero distance filter. If the
     // stream is quiet, request a fresh position, not a reused cached timestamp.
     _watchdog = Timer.periodic(const Duration(seconds: 3), (_) async {

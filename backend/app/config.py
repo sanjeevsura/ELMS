@@ -62,6 +62,7 @@ class Settings(BaseSettings):
     APP_ENV: Literal["development", "production"] = "development"
     AUTH_REQUIRED: bool = False
     AUTH_CREDENTIAL_HASHES: SecretStr = SecretStr("{}")
+    AUTH_EMERGENCY_TYPES: str = "{}"
 
     MONGODB_URI: str = "mongodb://localhost:27017"
     DATABASE_NAME: str = "elms_database"

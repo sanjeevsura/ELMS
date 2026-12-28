@@ -93,6 +93,7 @@ async def get_nearby_vehicles(
             longitude=longitude,
             radius_m=radius_m,
         )
+        vehicles = [v for v in vehicles if v.get("participant_mode") != "CITIZEN"]
         return {"count": len(vehicles), "radius_m": radius_m, "vehicles": [public_vehicle(vehicle) for vehicle in vehicles]}
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

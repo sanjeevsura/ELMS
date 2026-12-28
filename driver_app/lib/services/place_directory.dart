@@ -26,6 +26,19 @@ class MappedPlace {
   final String? normalizedName;
   final String? searchIndex;
   bool get isHospital => kind == 'hospital';
+  bool get isFacility => const {
+    'hospital',
+    'fire_station',
+    'police',
+    'emergency_department',
+  }.contains(kind);
+  String get kindLabel => switch (kind) {
+    'hospital' => 'Hospital',
+    'fire_station' => 'Fire station',
+    'police' => 'Police station',
+    'emergency_department' => 'Emergency department',
+    _ => kind,
+  };
 }
 
 class NearbyPlace {
@@ -39,10 +52,12 @@ class PlaceDirectory {
     required this.places,
     required this.snapshot,
     required this.coverage,
+    this.facilitySnapshot,
   });
   final List<MappedPlace> places;
   final String snapshot;
   final String coverage;
+  final String? facilitySnapshot;
 
   static Future<PlaceDirectory>? _loading;
   static Future<PlaceDirectory> load() async {
@@ -71,8 +86,20 @@ class PlaceDirectory {
     final places = await compute(_decodePlaces, chunks);
     if (places.length != index['records'])
       throw StateError('Incomplete place directory');
+    final facility = index['facilities'] as Map<String, dynamic>?;
+    var expandedPlaces = places;
+    if (facility != null) {
+      final data = await rootBundle.load('assets/places/${facility['file']}');
+      final rows = await compute(_decodePlaces, [
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      ]);
+      if (rows.length != facility['records'])
+        throw StateError('Incomplete offline facilities directory');
+      expandedPlaces = [...places, ...rows];
+    }
     return PlaceDirectory(
-      places: places,
+      places: expandedPlaces,
+      facilitySnapshot: facility?['snapshot'] as String?,
       snapshot: index['snapshot'] as String,
       coverage: index['coverage'] as String,
     );
@@ -91,7 +118,8 @@ class PlaceDirectory {
     for (final p in places) {
       final name = p.normalizedName ?? p.name.toLowerCase();
       final haystack =
-          p.searchIndex ?? '$name ${p.aliases.toLowerCase()} ${p.kind}';
+          p.searchIndex ??
+          '$name ${p.aliases.toLowerCase()} ${p.kindLabel.toLowerCase()}';
       if (!words.every(haystack.contains)) continue;
       final rank = name == query
           ? 0
@@ -115,10 +143,22 @@ class PlaceDirectory {
     LatLng center, {
     int limit = 12,
     double radiusM = 50000,
+  }) => nearbyFacilities(
+    center,
+    kind: 'hospital',
+    limit: limit,
+    radiusM: radiusM,
+  );
+
+  List<NearbyPlace> nearbyFacilities(
+    LatLng center, {
+    required String kind,
+    int limit = 12,
+    double radiusM = 50000,
   }) {
     final result = <NearbyPlace>[];
     for (final p in places) {
-      if (!p.isHospital ||
+      if (p.kind != kind ||
           (p.point.latitude - center.latitude).abs() > radiusM / 110000)
         continue;
       final distance = distanceMeters(center, p.point);
@@ -172,7 +212,9 @@ List<MappedPlace> _decodePlaces(List<Uint8List> chunks) {
         aliases: row[3] as String,
         point: LatLng(lat, lon),
         normalizedName: (row[2] as String).toLowerCase(),
-        searchIndex: '${row[2]} ${row[3]} ${row[1]}'.toLowerCase(),
+        searchIndex:
+            '${row[2]} ${row[3]} ${row[1]} ${row[1] == 'police' ? 'police station' : (row[1] as String).replaceAll('_', ' ')}'
+                .toLowerCase(),
       ),
     );
   }

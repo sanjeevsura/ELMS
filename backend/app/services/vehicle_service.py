@@ -48,6 +48,9 @@ class VehicleService:
             raise ValueError("Vehicle ID belongs to a different operating mode. Use an isolated simulation database.")
         if existing and req.participation_id and req.participation_id in existing.get("revoked_participation_ids", []):
             raise ValueError("This participation session was revoked. Explicitly join again.")
+        if (existing and req.participation_id and existing.get("participation_id") == req.participation_id
+                and existing.get("participant_mode", "DRIVER") != req.participant_mode):
+            raise ValueError("Leave and explicitly join a new session to change participation mode.")
         if existing and req.client_timestamp:
             previous = parse_utc(existing.get("location_observed_at"))
             if previous and parse_utc(observed_at) <= previous:
@@ -72,6 +75,7 @@ class VehicleService:
             "heading": float(req.heading % 360.0),
             "speed_kmh": float(req.speed_kmh),
             "vehicle_type": req.vehicle_type,
+            "participant_mode": req.participant_mode,
             "location_sharing": req.location_sharing,
             "participation_active": True,
             "participation_id": req.participation_id,

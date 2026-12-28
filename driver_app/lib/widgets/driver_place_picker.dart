@@ -139,18 +139,21 @@ class _DriverPlacePickerState extends State<DriverPlacePicker> {
                   ),
                 for (final match in _matches)
                   ListTile(
-                    leading: const Icon(
-                      Icons.place_outlined,
-                      color: DriverHudColors.indigo,
-                    ),
+                    leading: Icon(switch (match.kind) {
+                      "hospital" ||
+                      "emergency_department" => Icons.local_hospital_outlined,
+                      "fire_station" => Icons.local_fire_department_outlined,
+                      "police" => Icons.local_police_outlined,
+                      _ => Icons.place_outlined,
+                    }, color: DriverHudColors.indigo),
                     title: Text(
                       match.name,
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     subtitle: Text(
-                      match.kind == 'hospital'
-                          ? 'Mapped hospital · not availability'
-                          : match.kind,
+                      match.isFacility
+                          ? 'Mapped ${match.kindLabel.toLowerCase()} · not availability'
+                          : match.kindLabel,
                     ),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () {

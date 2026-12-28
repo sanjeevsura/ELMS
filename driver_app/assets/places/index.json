@@ -37,5 +37,19 @@
   "compressed_bytes": 2906123,
   "uncompressed_bytes": 9590049,
   "records": 124203,
-  "directory_sha256": "6416ede9dc3c7dcaae87b398c864747f4ba4d508a10dea1e8c0059f5008a5760"
+  "directory_sha256": "6416ede9dc3c7dcaae87b398c864747f4ba4d508a10dea1e8c0059f5008a5760",
+  "facilities": {
+    "file": "facilities.bin",
+    "records": 2946,
+    "counts": {
+      "fire_station": 287,
+      "police": 1963,
+      "emergency_department": 696
+    },
+    "snapshot": "2026-12-27T21:21:36Z",
+    "source": "https://download.geofabrik.de/asia/india/southern-zone.html",
+    "source_sha256": "8114d4bd1043aad645422484541c1727a795af65b923198598cbdfb6c4980893",
+    "asset_sha256": "b8ee8acc4bd2314c16b42af8f363fa61fcfa09243d3a8f2c4026e0348c7666a6",
+    "license": "ODbL-1.0"
+  }
 }

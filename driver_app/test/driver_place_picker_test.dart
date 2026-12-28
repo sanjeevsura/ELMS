@@ -36,7 +36,13 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('actual bundle searches real places offline', () async {
     final directory = await PlaceDirectory.load();
-    expect(directory.places.length, 124203);
+    expect(directory.places.length, 127149);
+    expect(directory.places.where((p) => p.kind == "fire_station").length, 287);
+    expect(directory.places.where((p) => p.kind == "police").length, 1963);
+    expect(
+      directory.places.where((p) => p.kind == "emergency_department").length,
+      696,
+    );
     expect(
       directory
           .search('Madurai')

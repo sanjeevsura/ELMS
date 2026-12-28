@@ -22,6 +22,7 @@ from app.models import (
     VehicleEvaluation,
 )
 from app.notification_service import NotificationService
+from app.services.advisory_presentation import source_direction, citizen_awareness
 from app.services.vehicle_service import vehicle_service
 from app.services.guidance_service import active_mission_ids, publish_vehicle_guidance
 from app.services.mission_lock import mission_state_lock
@@ -90,7 +91,9 @@ class CorridorService:
             if observation < previous_observation or (observation == previous_observation and not bypass_jump_check):
                 raise ValueError("GPS observation is not newer than the stored mission fix.")
 
-        emg_type = req.emergency_type or EmergencyType(emergency_doc.get("emergency_type", "AMBULANCE"))
+        emg_type = EmergencyType(emergency_doc.get("emergency_type", "AMBULANCE"))
+        if req.emergency_type is not None and req.emergency_type != emg_type:
+            raise ValueError("Emergency category cannot change during a mission.")
         destination = req.destination
         if destination is None and emergency_doc.get("destination"):
             dest_coords = emergency_doc["destination"].get("coordinates")
@@ -156,7 +159,9 @@ class CorridorService:
                 )
             )
 
-        evaluations, calc_time_ms = engine.evaluate_vehicles(corridor, vehicle_inputs)
+        citizen_ids = {v["vehicle_id"] for v in nearby_docs if v.get("participant_mode") == "CITIZEN"}
+        citizen_evaluations = [citizen_awareness(corridor, v) for v in vehicle_inputs if v.vehicle_id in citizen_ids]
+        evaluations, calc_time_ms = engine.evaluate_vehicles(corridor, [v for v in vehicle_inputs if v.vehicle_id not in citizen_ids])
         calc_completed_iso = utc_iso()
 
         # Persist updated corridor state on emergency document
@@ -197,12 +202,13 @@ class CorridorService:
         fcm_latencies_ms: List[float] = []
 
         active_ids = await active_mission_ids(db, req.is_simulated)
-        for ev in evaluations:
+        for ev in [*evaluations, *citizen_evaluations]:
             deadline = guidance_deadlines[ev.vehicle_id]
             if deadline <= utc_now():
                 continue
             payload = {
                 "emergency_type": emg_type.value,
+                "participant_mode": "CITIZEN" if ev.vehicle_id in citizen_ids else "DRIVER",
                 "action": ev.assigned_action.value,
                 "obstruction_score": ev.obstruction_score,
                 "component_scores": ev.component_scores.model_dump(),
@@ -217,6 +223,8 @@ class CorridorService:
                 "vehicle_location": {"latitude": ev.latitude, "longitude": ev.longitude},
                 "vehicle_speed_kmh": ev.speed_kmh,
                 "vehicle_heading": ev.heading,
+                "source_direction": source_direction(ev.latitude, ev.longitude, ev.heading, 0 if ev.vehicle_id in citizen_ids else ev.speed_kmh,
+                                                     corridor.smoothed_location.latitude, corridor.smoothed_location.longitude),
                 "emergency_location": corridor.smoothed_location.model_dump(),
                 "emergency_heading": corridor.effective_heading,
                 "corridor_polygon": corridor.corridor_polygon.model_dump(),
@@ -267,6 +275,7 @@ class CorridorService:
                 "vehicles": [e.model_dump() for e in evaluations],
                 "summary": {
                     "nearby_count": nearby_count,
+                    "citizen_advisory_count": sum(e.assigned_action != ActionType.NO_ALERT for e in citizen_evaluations),
                     "obstructing_count": obstructing_count,
                     "instructed_count": instructed_count,
                     "alert_reduction_pct": alert_reduction_pct,
@@ -310,6 +319,7 @@ class CorridorService:
             "dispatched_alerts": dispatched_alerts,
             "summary": {
                 "nearby_count": nearby_count,
+                "citizen_advisory_count": sum(e.assigned_action != ActionType.NO_ALERT for e in citizen_evaluations),
                 "obstructing_count": obstructing_count,
                 "instructed_count": instructed_count,
                 "alert_reduction_pct": alert_reduction_pct,

@@ -140,6 +140,7 @@ def test_production_config_fails_closed_and_rejects_bad_credentials(monkeypatch)
     with pytest.raises(RuntimeError, match="invalid or missing"):
         validate_security_configuration()
     monkeypatch.setattr(settings, "AUTH_CREDENTIAL_HASHES", SecretStr(json.dumps(HASHES)))
+    monkeypatch.setattr(settings, "AUTH_EMERGENCY_TYPES", json.dumps({k: "AMBULANCE" for k in HASHES["emergency"]}))
     validate_security_configuration()
 
 
@@ -147,6 +148,7 @@ def test_production_config_fails_closed_and_rejects_bad_credentials(monkeypatch)
 async def test_production_blocks_simulation_routes_and_mode_flags(isolated_db, secure_settings, monkeypatch):
     monkeypatch.setattr(secure_settings, "APP_ENV", "production")
     monkeypatch.setattr(secure_settings, "CORS_ORIGINS", "https://example.invalid")
+    monkeypatch.setattr(secure_settings, "AUTH_EMERGENCY_TYPES", json.dumps({k: "AMBULANCE" for k in HASHES["emergency"]}))
     with TestClient(app) as client:
         assert client.get("/api/sim/status", headers=headers("operator", "OPS")).status_code == 403
         assert client.post("/api/sim/scenario", headers=headers("operator", "OPS")).status_code == 403
@@ -318,3 +320,15 @@ async def test_pausing_one_mission_preserves_other_fresh_decision(isolated_db, s
         assert remaining["guidance_status"] == "ACTIVE"
         assert remaining["guidance_emergency_ids"] == ["AMB_B"]
         assert await isolated_db.db.guidance_decisions.count_documents({"emergency_id":"AMB_A"}) == 0
+
+
+@pytest.mark.asyncio
+async def test_emergency_category_bound_to_authenticated_id(isolated_db, secure_settings, monkeypatch):
+    monkeypatch.setattr(secure_settings, "AUTH_EMERGENCY_TYPES", json.dumps({"AMB_A": "FIRE", "AMB_B": "POLICE"}))
+    with TestClient(app) as client:
+        auth = headers("emergency", "AMB_A")
+        assert client.get("/api/emergency/AMB_A/profile", headers=auth).json()["emergency_type"] == "FIRE"
+        assert client.get("/api/emergency/AMB_B/profile", headers=auth).status_code == 403
+        assert client.post("/api/emergency/start", json={"emergency_id": "AMB_A", "emergency_type": "POLICE", **POSITION, "client_timestamp": utc_iso()}, headers=auth).status_code == 403
+        assert client.post("/api/emergency/start", json={"emergency_id": "AMB_A", "emergency_type": "FIRE", **POSITION, "client_timestamp": utc_iso()}, headers=auth).status_code == 200
+        assert client.post("/api/emergency/AMB_A/update", json={"emergency_type": "POLICE", **POSITION, "client_timestamp": utc_iso()}, headers=auth).status_code == 403

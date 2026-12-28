@@ -64,6 +64,12 @@ void main() {
       try {
         final settings = DriverLocationService.trackingSettings();
         expect(settings.distanceFilter, 0);
+        expect(
+          (DriverLocationService.trackingSettings(
+            foregroundSession: true,
+          ) as AndroidSettings).foregroundNotificationConfig?.setOngoing,
+          isTrue,
+        );
         expect(settings, isA<AndroidSettings>());
         expect(
           (settings as AndroidSettings).intervalDuration,

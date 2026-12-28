@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/driver_models.dart';
+import '../models/road_advisory.dart';
 import '../theme/driver_hud_theme.dart';
 
 /// Immediate, glanceable guidance. No lane-precision claim, pulsing or motion
@@ -11,43 +12,43 @@ class ActionBanner extends StatelessWidget {
     required this.state,
     required this.busy,
     required this.onAcknowledge,
+    this.language = "en",
   });
 
   final DriverGuidanceState state;
   final bool busy;
   final VoidCallback onAcknowledge;
+  final String language;
 
   @override
   Widget build(BuildContext context) {
     final status = state.guidanceStatus;
     final action = state.isActionable ? state.assignedAction : 'NO_ALERT';
+    final advisory = RoadAdvisory(
+      action: action,
+      vehicleType: state.emergencyType,
+      direction: state.sourceDirection,
+      multiple: state.safetyStatus == 'MULTIPLE_EMERGENCIES',
+      citizen: state.citizenMode,
+    );
     final (headline, icon, accent) = switch (action) {
-      'MOVE_LEFT_WHEN_SAFE' => (
-        'MOVE LEFT WHEN SAFE',
-        Icons.arrow_back_rounded,
-        DriverHudColors.crimson,
-      ),
-      'MOVE_RIGHT_WHEN_SAFE' => (
-        'MOVE RIGHT WHEN SAFE',
-        Icons.arrow_forward_rounded,
-        DriverHudColors.crimson,
-      ),
-      'SLOW_DOWN_AND_KEEP_CLEAR' => (
-        'SLOW DOWN & KEEP CLEAR',
-        Icons.warning_rounded,
-        DriverHudColors.crimson,
-      ),
-      'STAY_IN_LANE' => (
-        'STAY IN LANE',
-        Icons.arrow_upward_rounded,
-        DriverHudColors.amber,
-      ),
+      'MOVE_LEFT_WHEN_SAFE' ||
+      'MOVE_RIGHT_WHEN_SAFE' ||
+      'SLOW_DOWN_AND_KEEP_CLEAR' ||
+      'STAY_IN_LANE' ||
       'GENERAL_WARNING' => (
-        state.safetyStatus == 'MULTIPLE_EMERGENCIES'
-            ? 'MULTIPLE EMERGENCY VEHICLES'
-            : 'EMERGENCY VEHICLE NEARBY',
-        Icons.warning_amber_rounded,
-        DriverHudColors.amber,
+        advisory.headline,
+        advisory.multiple
+            ? Icons.warning_amber_rounded
+            : switch (state.emergencyType) {
+                'AMBULANCE' => Icons.medical_services_outlined,
+                'FIRE' => Icons.local_fire_department_outlined,
+                'POLICE' => Icons.local_police_outlined,
+                _ => Icons.warning_amber_rounded,
+              },
+        advisory.critical || state.isUrgentAction
+            ? DriverHudColors.crimson
+            : DriverHudColors.amber,
       ),
       _ => switch (status) {
         'OPTED_OUT' => (
@@ -161,38 +162,65 @@ class ActionBanner extends StatelessWidget {
             ),
             if (state.isActionable) ...[
               const SizedBox(height: 9),
-              const Text(
-                'Advisory only. Follow traffic rules and move only when safe.',
+              if (advisory.sourceLabel.isNotEmpty)
+                Text(
+                  advisory.sourceLabel,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              Text(
+                state.citizenMode
+                    ? 'Stay attentive and keep clear of moving traffic when safe.'
+                    : 'Check surroundings. Give way only when safe. No lane is confirmed clear.',
                 style: TextStyle(
                   color: DriverHudColors.textSecondary,
                   fontSize: 11,
                 ),
               ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: accent,
-                    foregroundColor: Colors.white,
-                  ),
-                  onPressed:
-                      busy || state.acknowledged || state.activeAlertId == null
-                      ? null
-                      : onAcknowledge,
-                  icon: Icon(
-                    state.acknowledged
-                        ? Icons.check_circle_outline
-                        : Icons.touch_app_outlined,
-                  ),
-                  label: Text(
-                    state.acknowledged
-                        ? 'RECEIPT ACKNOWLEDGED'
-                        : 'ACKNOWLEDGE RECEIPT',
+              if (language != "en")
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    advisory.spoken(language),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
-              ),
+              const SizedBox(height: 8),
+              if (state.speedKmh > 3)
+                const Text(
+                  'No tap required. Keep your attention on the road.',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                )
+              else
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: accent,
+                      foregroundColor: Colors.white,
+                    ),
+                    onPressed:
+                        busy ||
+                            state.acknowledged ||
+                            state.activeAlertId == null ||
+                            state.speedKmh > 3
+                        ? null
+                        : onAcknowledge,
+                    icon: Icon(
+                      state.acknowledged
+                          ? Icons.check_circle_outline
+                          : Icons.touch_app_outlined,
+                    ),
+                    label: Text(
+                      state.acknowledged
+                          ? 'RECEIPT ACKNOWLEDGED'
+                          : 'ACKNOWLEDGE RECEIPT',
+                    ),
+                  ),
+                ),
             ],
           ],
         ),

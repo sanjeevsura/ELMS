@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/driver_api_client.dart';
+import '../models/road_advisory.dart';
 import '../services/driver_controller.dart';
 import '../theme/driver_hud_theme.dart';
 
@@ -21,6 +22,11 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
   bool _saving = false;
   late bool _sound;
   late bool _haptics;
+  late String _language;
+  String _sampleVehicle = "AMBULANCE";
+  late bool _citizen;
+  bool _previewing = false;
+  String? _audioStatus;
   bool _testing = false;
   DriverHealthResult? _testResult;
   String? _validationError;
@@ -37,6 +43,9 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
     _secure = widget.controller.secureMode;
     _sound = widget.controller.soundEnabled;
     _haptics = widget.controller.hapticsEnabled;
+    _language = widget.controller.alertLanguage;
+    _citizen = widget.controller.citizenMode;
+    if (!RoadAdvisory.languages.containsKey(_language)) _language = "en";
   }
 
   @override
@@ -99,6 +108,7 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
       await widget.controller.setAudioHapticSettings(
         sound: _sound,
         haptics: _haptics,
+        language: _language,
       );
       _tokenController.clear();
       if (mounted) Navigator.of(context).pop();
@@ -295,6 +305,151 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
                 activeTrackColor: DriverHudColors.emerald,
                 onChanged: (v) => setState(() => _haptics = v),
               ),
+              const SizedBox(height: 8),
+              const Text(
+                'PARTICIPATION MODE',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Citizen / passenger awareness'),
+                subtitle: const Text(
+                  'General nearby warnings only; never classified as a vehicle obstruction. Change before joining.',
+                ),
+                value: _citizen,
+                onChanged: widget.controller.state.registered
+                    ? null
+                    : (v) async {
+                        await widget.controller.setCitizenMode(v);
+                        if (mounted)
+                          setState(
+                            () => _citizen = widget.controller.citizenMode,
+                          );
+                      },
+              ),
+              const Text(
+                'CONNECTED AUDIO',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              const Text(
+                'Voice uses Android’s selected audio output, including compatible Bluetooth car speakers, helmet headsets, earbuds or glasses. Keep the volume safe. Actual device routing depends on your phone and connection.',
+                style: TextStyle(fontSize: 12),
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: _language,
+                decoration: const InputDecoration(
+                  labelText: 'Spoken alert language',
+                ),
+                items: [
+                  for (final item in RoadAdvisory.languages.entries)
+                    DropdownMenuItem(value: item.key, child: Text(item.value)),
+                ],
+                onChanged: (value) => setState(() {
+                  if (value != null) _language = value;
+                }),
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: _sampleVehicle,
+                decoration: const InputDecoration(
+                  labelText: 'Test emergency type',
+                ),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'AMBULANCE',
+                    child: Text('Ambulance'),
+                  ),
+                  DropdownMenuItem(value: 'FIRE', child: Text('Fire engine')),
+                  DropdownMenuItem(
+                    value: 'POLICE',
+                    child: Text('Police vehicle'),
+                  ),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => _sampleVehicle = value);
+                },
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.headphones),
+                    label: Text(
+                      _previewing ? 'Playing…' : 'Test voice while parked',
+                    ),
+                    onPressed:
+                        _previewing ||
+                            !_sound ||
+                            !widget.controller.canConfigureWhileParked
+                        ? null
+                        : () async {
+                            final confirmed = await showDialog<bool>(
+                              context: context,
+                              builder: (context) => AlertDialog(
+                                title: const Text('Audio test only'),
+                                content: const Text(
+                                  'Confirm that you are safely parked or a passenger. This is not a live emergency.',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () =>
+                                        Navigator.pop(context, false),
+                                    child: const Text('Cancel'),
+                                  ),
+                                  FilledButton(
+                                    onPressed: () =>
+                                        Navigator.pop(context, true),
+                                    child: const Text('Test audio'),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (confirmed != true ||
+                                !mounted ||
+                                !widget.controller.canConfigureWhileParked)
+                              return;
+                            setState(() {
+                              _previewing = true;
+                              _audioStatus = null;
+                            });
+                            final played = await widget.controller.previewVoice(
+                              _language,
+                              vehicleType: _sampleVehicle,
+                            );
+                            if (!mounted) return;
+                            setState(() {
+                              _previewing = false;
+                              _audioStatus = played
+                                  ? 'Test completed. Confirm you heard it on your selected device. English may be used if the selected voice is unavailable.'
+                                  : 'Voice test not completed. Check text-to-speech, media volume and audio output.';
+                            });
+                          },
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.check_circle_outline),
+                    label: const Text('Save alert preferences'),
+                    onPressed: !widget.controller.canConfigureWhileParked
+                        ? null
+                        : () async {
+                            await widget.controller.setAudioHapticSettings(
+                              sound: _sound,
+                              haptics: _haptics,
+                              language: _language,
+                            );
+                            if (mounted)
+                              setState(
+                                () => _audioStatus =
+                                    'Alert preferences saved on this phone.',
+                              );
+                          },
+                  ),
+                ],
+              ),
+              if (_audioStatus != null)
+                Text(_audioStatus!, style: const TextStyle(fontSize: 12)),
               if (_testResult != null) ...[
                 const SizedBox(height: 8),
                 Container(
