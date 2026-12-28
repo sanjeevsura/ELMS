@@ -23,9 +23,9 @@ class MainActivity : FlutterActivity() {
         channel?.setMethodCallHandler { call, result ->
             val token = call.arguments as? Int
             when {
-                call.method == "acquire" && token != null -> result.success(acquire(token))
+                call.method == "acquire" && token != null -> result.success(acquireRoadFocus(token))
                 call.method == "release" && token != null -> {
-                    if (activeToken == token) release()
+                    if (activeToken == token) releaseRoadFocus()
                     result.success(null)
                 }
                 else -> result.notImplemented()
@@ -34,8 +34,8 @@ class MainActivity : FlutterActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun acquire(token: Int): Boolean {
-        release()
+    private fun acquireRoadFocus(token: Int): Boolean {
+        releaseRoadFocus()
         val audio = manager ?: return false
         val attributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
@@ -44,7 +44,7 @@ class MainActivity : FlutterActivity() {
         val change = AudioManager.OnAudioFocusChangeListener { focus ->
             if (focus < 0 && activeToken == token) {
                 channel?.invokeMethod("focusLost", token)
-                release()
+                releaseRoadFocus()
             }
         }
         listener = change
@@ -60,14 +60,14 @@ class MainActivity : FlutterActivity() {
             audio.requestAudioFocus(change, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         }
         if (granted != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            release()
+            releaseRoadFocus()
             return false
         }
         return true
     }
 
     @Suppress("DEPRECATION")
-    private fun release() {
+    private fun releaseRoadFocus() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             request?.let { manager?.abandonAudioFocusRequest(it) }
         } else {
@@ -79,7 +79,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        release()
+        releaseRoadFocus()
         channel?.setMethodCallHandler(null)
         channel = null
         super.cleanUpFlutterEngine(flutterEngine)

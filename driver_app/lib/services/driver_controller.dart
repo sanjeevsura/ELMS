@@ -240,7 +240,9 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
         );
         _push.notify(
           title: 'ELMS · ${advisory.typeLabel}',
-          body: advisory.notificationBody,
+          body: alertLanguage == "en"
+              ? advisory.notificationBody
+              : advisory.spoken(alertLanguage),
           alertId: id,
           validUntil: deadline,
           participationId: _participationId,
@@ -1004,7 +1006,9 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
           );
           _push.notify(
             title: 'ELMS · ${advisory.typeLabel}',
-            body: advisory.notificationBody,
+            body: alertLanguage == "en"
+                ? advisory.notificationBody
+                : advisory.spoken(alertLanguage),
             alertId: alertId,
             validUntil: deadline,
             participationId: _participationId,

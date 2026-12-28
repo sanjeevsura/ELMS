@@ -64,7 +64,7 @@ def poll(predicate, timeout=20):
 
 
 def refresh_driver():
-    api("/api/vehicles/V102/location", {
+    return api("/api/vehicles/V102/location", {
         "latitude": 12.9716, "longitude": 77.5958, "heading": 90, "speed_kmh": 30,
         "location_sharing": True})
 
@@ -112,6 +112,30 @@ def driver_scenarios(output):
         stop("MULTIFIRE")
 
 
+def citizen_scenario(output):
+    # Fresh test-only application state. No user device or data is involved.
+    adb("shell", "am", "force-stop", "com.elms.driver_app")
+    assert "Success" in adb("shell", "pm", "clear", "com.elms.driver_app")
+    open_app("driver")
+    wait_node("ELMS DRIVE")
+    tap(wait_exact("Citizen"))
+    wait_node("ELMS CITIZEN")
+    tap(wait_exact("CONNECT"))
+    poll(lambda: refresh_driver().get("vehicle", {}).get("participant_mode") == "CITIZEN")
+    try:
+        start("CITPOL", "POLICE")
+        alert = api("/api/alerts/V102")
+        assert alert["current_action"] == "GENERAL_WARNING"
+        assert alert["active_alert"]["participant_mode"] == "CITIZEN"
+        assert alert["active_alert"]["obstruction_score"] == 0
+        wait_node("POLICE VEHICLE NEARBY", timeout=12)
+        wait_node("keep clear of moving traffic", timeout=10)
+        screen(output, "citizen-police-awareness")
+        print("Citizen APK mode joined and received non-obstruction awareness warning", flush=True)
+    finally:
+        stop("CITPOL")
+
+
 def emergency_scenarios(output):
     open_app("emergency")
     wait_node("ELMS")
@@ -141,6 +165,7 @@ def main():
     assert health["database"]["connected"] and not health["authentication_required"]
     adb("logcat", "-c")
     driver_scenarios(args.output)
+    citizen_scenario(args.output)
     emergency_scenarios(args.output)
     for role in ("driver", "emergency"):
         pkg = f"com.elms.{role}_app"

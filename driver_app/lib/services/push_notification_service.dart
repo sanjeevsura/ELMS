@@ -106,6 +106,7 @@ Future<void> elmsFirebaseBackgroundHandler(RemoteMessage message) async {
     await prefs.reload();
     final sound = prefs.getBool(alertSoundPreference) ?? true;
     final haptic = prefs.getBool(alertHapticsPreference) ?? true;
+    final language = prefs.getString(alertLanguagePreference) ?? "en";
     final channel = roadAlertChannel(sound: sound, haptic: haptic);
     final plugin = FlutterLocalNotificationsPlugin();
     await plugin.initialize(
@@ -125,7 +126,7 @@ Future<void> elmsFirebaseBackgroundHandler(RemoteMessage message) async {
     await plugin.show(
       notificationId,
       'ELMS · ${advisory.typeLabel}',
-      advisory.notificationBody,
+      language == "en" ? advisory.notificationBody : advisory.spoken(language),
       NotificationDetails(
         android: AndroidNotificationDetails(
           channel.id,

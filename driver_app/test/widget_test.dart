@@ -104,6 +104,33 @@ class FakeLocation extends DriverLocationService {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets(
+    'Citizen mode can be selected before joining; no server required',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final ctrl = DriverController(
+        wsService: FakeDriverWsService(),
+        audioHapticService: FakeAudioHapticService(),
+        pushService: WebSocketPushNotificationService(),
+      );
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(ElmsDriverApp(controller: ctrl));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Citizen'));
+      await tester.pumpAndSettle();
+      expect(ctrl.citizenMode, isTrue);
+      expect(find.text('ELMS CITIZEN'), findsOneWidget);
+      expect(find.text('ELMS DRIVE'), findsNothing);
+      expect(
+        (await SharedPreferences.getInstance()).getBool('elms_citizen_mode'),
+        isTrue,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      ctrl.dispose();
+    },
+  );
+
   test('DriverAlertEntry round-trip serialization works cleanly', () {
     const entry = DriverAlertEntry(
       alertId: 'ALT-1',

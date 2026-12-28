@@ -94,6 +94,33 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700),
             ),
           ),
+          if (!state.registered && !state.isActionable)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+              child: SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<bool>(
+                  key: const ValueKey('participation-mode'),
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(
+                      value: false,
+                      label: Text('Driver / rider'),
+                      icon: Icon(Icons.directions_car_outlined),
+                    ),
+                    ButtonSegment(
+                      value: true,
+                      label: Text('Citizen'),
+                      icon: Icon(Icons.directions_walk),
+                    ),
+                  ],
+                  selected: {state.citizenMode},
+                  onSelectionChanged: ctrl.busy || !ctrl.canConfigureWhileParked
+                      ? null
+                      : (values) => ctrl.setCitizenMode(values.first),
+                ),
+              ),
+            ),
           if (ctrl.wsStatus != DriverWsStatus.connected && !state.registered)
             _connectionPrompt(context, ctrl),
           if (ctrl.secureMode && !state.registered && !ctrl.leavePending)
@@ -116,6 +143,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               state: state,
               busy: ctrl.busy,
               onAcknowledge: ctrl.acknowledgeCurrentAlert,
+              language: ctrl.alertLanguage,
             ),
           ),
           _buildBottomDeck(context, ctrl, state),
@@ -127,7 +155,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               builder: (context, constraints) {
                 final compact =
                     MediaQuery.viewInsetsOf(context).bottom > 0 ||
-                    constraints.maxHeight < 700;
+                    constraints.maxHeight <
+                        (state.registered && ctrl.alertLanguage == "en"
+                            ? 700
+                            : 790);
                 if (compact) {
                   return SingleChildScrollView(
                     physics: state.isActionable
@@ -149,8 +180,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                 return Column(
                   children: [
                     ...leading,
+                    if (state.isActionable) trailing.first,
                     Expanded(child: _buildMap(state)),
-                    ...trailing,
+                    if (!state.isActionable) trailing.first,
+                    trailing.last,
                   ],
                 );
               },
@@ -239,16 +272,16 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                 color: DriverHudColors.indigo.withValues(alpha: 0.5),
               ),
             ),
-            child: const Icon(
-              Icons.directions_car,
+            child: Icon(
+              state.citizenMode ? Icons.directions_walk : Icons.directions_car,
               color: DriverHudColors.indigo,
               size: 17,
             ),
           ),
           const SizedBox(width: 8),
-          const Expanded(
+          Expanded(
             child: Text(
-              'ELMS DRIVE',
+              state.citizenMode ? 'ELMS CITIZEN' : 'ELMS DRIVE',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -574,9 +607,11 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             children: [
               Expanded(
                 child: _MetricCard(
-                  title: 'SPEED',
+                  title: state.citizenMode ? 'STATUS' : 'SPEED',
                   child: Text(
-                    ctrl.hasKnownLocation
+                    state.citizenMode
+                        ? (state.registered ? 'JOINED' : 'NOT JOINED')
+                        : ctrl.hasKnownLocation
                         ? '${state.speedKmh.toStringAsFixed(0)} km/h'
                         : '— km/h',
                     maxLines: 1,
@@ -673,7 +708,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         horizontal: 10,
                         vertical: 6,
                       ),
-                      hintText: 'Vehicle ID (V102)',
+                      hintText: state.citizenMode
+                          ? 'Participant ID'
+                          : 'Vehicle ID (V102)',
                       filled: true,
                       fillColor: DriverHudColors.background,
                       border: OutlineInputBorder(

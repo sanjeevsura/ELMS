@@ -12,11 +12,13 @@ class ActionBanner extends StatelessWidget {
     required this.state,
     required this.busy,
     required this.onAcknowledge,
+    this.language = "en",
   });
 
   final DriverGuidanceState state;
   final bool busy;
   final VoidCallback onAcknowledge;
+  final String language;
 
   @override
   Widget build(BuildContext context) {
@@ -174,6 +176,17 @@ class ActionBanner extends StatelessWidget {
                   fontSize: 11,
                 ),
               ),
+              if (language != "en")
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    advisory.spoken(language),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
               const SizedBox(height: 8),
               if (state.speedKmh > 3)
                 const Text(
