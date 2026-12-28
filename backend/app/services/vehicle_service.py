@@ -9,7 +9,12 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 from app.config import get_settings
 from app.database import db_manager
 from app.engine import engine
-from app.models import VehicleLocationUpdateRequest, VehicleRegisterRequest
+from app.models import (
+    ConsentUpdateRequest,
+    VehicleLocationUpdateRequest,
+    VehicleRegisterRequest,
+)
+from app.services.audit_service import audit_service
 from app.utils.geo_utils import haversine_distance_m
 from app.utils.time_utils import utc_iso
 
@@ -154,10 +159,86 @@ class VehicleService:
         db = db_manager.require_db()
         res = await db.vehicles.delete_one({"vehicle_id": vehicle_id})
         await db.vehicle_emergency_states.delete_many({"vehicle_id": vehicle_id})
+        await db.user_consent.delete_many({"vehicle_id": vehicle_id})
+        await db.web_push_subscriptions.delete_many({"vehicle_id": vehicle_id})
         engine.gps_filter.reset(vehicle_id)
         if res.deleted_count == 0:
             raise KeyError(f"Vehicle '{vehicle_id}' not found.")
+        await audit_service.record_event(
+            action="CONSENT_WITHDRAWN_VEHICLE_DELETED",
+            entity_type="vehicle",
+            entity_id=vehicle_id,
+            actor_id=vehicle_id,
+            actor_role="driver",
+        )
         return {"status": "deleted", "vehicle_id": vehicle_id}
+
+    async def update_consent(self, vehicle_id: str, req: ConsentUpdateRequest) -> Dict[str, Any]:
+        """Persist explicit opt-in/withdrawal preferences; stop sharing immediately on withdrawal."""
+        db = db_manager.require_db()
+        now = utc_iso()
+        if req.withdraw_completely:
+            try:
+                await self.delete_vehicle(vehicle_id)
+            except KeyError:
+                pass
+            return {
+                "vehicle_id": vehicle_id,
+                "status": "withdrawn",
+                "location_sharing": False,
+                "updated_at": now,
+            }
+
+        consent_doc = {
+            "vehicle_id": vehicle_id,
+            "location_sharing": req.location_sharing,
+            "notifications_enabled": req.notifications_enabled,
+            "analytics_consent": req.analytics_consent,
+            "retention_days": req.retention_days,
+            "updated_at": now,
+        }
+        await db.user_consent.update_one(
+            {"vehicle_id": vehicle_id},
+            {"$set": consent_doc},
+            upsert=True,
+        )
+        await db.vehicles.update_one(
+            {"vehicle_id": vehicle_id},
+            {"$set": {"location_sharing": req.location_sharing, "updated_at": now}},
+        )
+        await audit_service.record_event(
+            action="CONSENT_UPDATED",
+            entity_type="vehicle",
+            entity_id=vehicle_id,
+            actor_id=vehicle_id,
+            actor_role="driver",
+            details={"location_sharing": req.location_sharing, "notifications_enabled": req.notifications_enabled},
+        )
+        return consent_doc
+
+    async def get_consent(self, vehicle_id: str) -> Dict[str, Any]:
+        db = db_manager.require_db()
+        doc = await db.user_consent.find_one({"vehicle_id": vehicle_id}, {"_id": 0})
+        if not doc:
+            veh = await db.vehicles.find_one({"vehicle_id": vehicle_id}, {"_id": 0, "location_sharing": 1})
+            return {
+                "vehicle_id": vehicle_id,
+                "location_sharing": bool(veh.get("location_sharing", True)) if veh else False,
+                "notifications_enabled": True,
+                "analytics_consent": True,
+                "retention_days": 7,
+            }
+        return doc
+
+    async def save_web_push_subscription(self, vehicle_id: str, subscription: Dict[str, Any]) -> Dict[str, Any]:
+        db = db_manager.require_db()
+        now = utc_iso()
+        await db.web_push_subscriptions.update_one(
+            {"vehicle_id": vehicle_id},
+            {"$set": {"vehicle_id": vehicle_id, "subscription": subscription, "updated_at": now}},
+            upsert=True,
+        )
+        return {"status": "subscribed", "vehicle_id": vehicle_id, "updated_at": now}
 
     async def get_nearby_vehicles(
         self,

@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.database import db_manager
-from app.routes import alerts, auth, emergency, metrics, simulation, vehicles, websocket
+from app.routes import admin, alerts, auth, emergency, metrics, research, simulation, vehicles, websocket
 from app.security import rate_limiter
 from app.services.corridor_service import corridor_service
 from app.simulator import sim_controller
@@ -89,6 +89,8 @@ app.include_router(vehicles.router)
 app.include_router(alerts.router)
 app.include_router(metrics.router)
 app.include_router(simulation.router)
+app.include_router(admin.router)
+app.include_router(research.router)
 app.include_router(websocket.router)
 
 

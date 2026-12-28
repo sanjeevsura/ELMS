@@ -56,6 +56,45 @@ async def _handle_ws_session(
     client_id: Optional[str] = None,
 ) -> None:
     await ws_manager.connect(websocket, client_type=client_type, client_id=client_id)
+    # Send snapshot sync on connect/reconnect so state is never stale after disconnect
+    try:
+        from app.database import db_manager
+        if db_manager.connected:
+            if client_type == "driver" and client_id:
+                from app.services.alert_service import alert_service
+                snapshot = await alert_service.get_vehicle_alerts(client_id, limit=10)
+                if (
+                    snapshot.get("current_action", "NO_ALERT") != "NO_ALERT"
+                    or snapshot.get("active_alert") is not None
+                ):
+                    await websocket.send_json(
+                        ws_manager.build_event(
+                            event="SNAPSHOT_SYNC",
+                            vehicle_id=client_id,
+                            emergency_id=snapshot.get("primary_emergency_id"),
+                            payload={
+                                "current_action": snapshot.get("current_action", "NO_ALERT"),
+                                "current_severity": snapshot.get("current_severity", "NOMINAL"),
+                                "active_alert": snapshot.get("active_alert"),
+                                "active_emergency_states": snapshot.get("active_emergency_states", []),
+                            },
+                        )
+                    )
+            elif client_type == "emergency" and client_id:
+                from app.services.emergency_service import emergency_service
+                try:
+                    corridor_snapshot = await emergency_service.get_corridor(client_id)
+                    await websocket.send_json(
+                        ws_manager.build_event(
+                            event="SNAPSHOT_SYNC",
+                            emergency_id=client_id,
+                            payload={"corridor_snapshot": corridor_snapshot},
+                        )
+                    )
+                except KeyError:
+                    pass
+    except Exception as exc:
+        logger.debug("Snapshot sync skipped on WS connect: %s", exc)
     try:
         while True:
             raw_msg = await websocket.receive_text()

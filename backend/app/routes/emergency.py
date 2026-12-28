@@ -6,12 +6,47 @@ from typing import Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
 
-from app.models import EmergencyStartRequest, EmergencyStopRequest, EmergencyUpdateRequest
+from app.models import (
+    EmergencyStartRequest,
+    EmergencyStopRequest,
+    EmergencyUpdateRequest,
+    RoutePreviewRequest,
+)
+from app.routing import road_routing_service
 from app.security import require_session
 from app.services.corridor_service import corridor_service
 from app.services.emergency_service import emergency_service
 
 router = APIRouter(prefix="/api/emergency", tags=["Emergency"])
+
+
+@router.get("/active", dependencies=[require_session()])
+async def list_active_emergencies() -> dict:
+    try:
+        items = await emergency_service.list_active_emergencies()
+        return {"count": len(items), "emergencies": items}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/history", dependencies=[require_session(allowed_roles=["emergency", "researcher", "authority"])])
+async def list_mission_history(limit: int = Query(default=50, ge=1, le=200)) -> dict:
+    try:
+        items = await emergency_service.list_mission_history(limit=limit)
+        return {"count": len(items), "missions": items}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/route-preview", dependencies=[require_session()])
+async def preview_emergency_route(req: RoutePreviewRequest) -> dict:
+    return await road_routing_service.preview_route(
+        origin_lat=req.origin_latitude,
+        origin_lon=req.origin_longitude,
+        dest_lat=req.destination_latitude,
+        dest_lon=req.destination_longitude,
+        use_road_routing=req.use_road_routing,
+    )
 
 
 @router.post("/start", dependencies=[require_session(allowed_roles=["emergency", "researcher"])])
@@ -54,6 +89,16 @@ async def update_emergency(emergency_id: str, req: EmergencyUpdateRequest) -> di
 async def get_emergency_corridor(emergency_id: str) -> dict:
     try:
         return await emergency_service.get_corridor(emergency_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/{emergency_id}/report", dependencies=[require_session(allowed_roles=["emergency", "researcher", "authority"])])
+async def get_emergency_report(emergency_id: str) -> dict:
+    try:
+        return await emergency_service.get_mission_report(emergency_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:

@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import math
 import time
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.config import (
     ADJ_BOUNDARY,
@@ -39,6 +40,9 @@ from app.config import (
     HEADING_WEIGHT_GYRO,
     OPPOSITE_HEADING_DEG,
     S_TH,
+    SEVERITY_CRITICAL_M,
+    SEVERITY_URGENT_M,
+    SEVERITY_WARNING_M,
     T,
     V_MIN,
     WAYPOINT_COUNT,
@@ -49,6 +53,8 @@ from app.config import (
 )
 from app.models import (
     ActionType,
+    AlertSeverity,
+    AlgorithmVersion,
     ComponentScores,
     CorridorPrediction,
     EmergencyType,
@@ -66,6 +72,7 @@ from app.utils.geo_utils import (
     haversine_distance_m,
     initial_bearing_deg,
     project_point_onto_path,
+    resample_polyline_waypoints,
 )
 from app.utils.time_utils import utc_iso, utc_now
 from app.utils.validators import (
@@ -323,6 +330,26 @@ def _action_stage(action: ActionType) -> str:
     return "NONE"
 
 
+def _compute_alert_severity(
+    action: ActionType,
+    distance_m: float,
+    eta_sec: float,
+    safety_status: SafetyStatus,
+) -> AlertSeverity:
+    """Separate presentation severity profile (350m/200m/120m + critical ETA) from research action."""
+    if action == ActionType.NO_ALERT:
+        if safety_status == SafetyStatus.BEHIND_EMERGENCY:
+            return AlertSeverity.PASSED
+        return AlertSeverity.NOMINAL
+    if action == ActionType.SLOW_DOWN_AND_KEEP_CLEAR or eta_sec < ETA_CRITICAL_SEC or distance_m <= SEVERITY_CRITICAL_M:
+        return AlertSeverity.CRITICAL
+    if action in (ActionType.MOVE_LEFT_WHEN_SAFE, ActionType.MOVE_RIGHT_WHEN_SAFE) or distance_m <= SEVERITY_URGENT_M:
+        return AlertSeverity.URGENT
+    if distance_m <= SEVERITY_WARNING_M or action in (ActionType.GENERAL_WARNING, ActionType.STAY_IN_LANE):
+        return AlertSeverity.WARNING
+    return AlertSeverity.NOMINAL
+
+
 class CorridorDecisionEngine:
     """Authoritative mathematical engine for path prediction, corridor geometry, scoring, and guidance."""
 
@@ -375,6 +402,9 @@ class CorridorDecisionEngine:
         vehicle_id: Optional[str] = None,
         route_version: int = 1,
         timestamp_epoch: Optional[float] = None,
+        algorithm_version: str = AlgorithmVersion.BASELINE_V1.value,
+        route_points: Optional[Sequence[Tuple[float, float]]] = None,
+        route_provider: Optional[str] = None,
     ) -> CorridorPrediction:
         """Predict 30s trajectory, 6 waypoints, and closed 7m GeoJSON corridor polygon."""
         validate_coordinates(raw_lat, raw_lon)
@@ -412,36 +442,70 @@ class CorridorDecisionEngine:
         now_dt = utc_now()
         waypoints: List[Waypoint] = []
         path_points: List[Tuple[float, float]] = [(s_lat, s_lon)]
+        road_matched = False
 
-        for i in range(1, WAYPOINT_COUNT + 1):
-            frac = i / float(WAYPOINT_COUNT)
-            dist_i = d_p * frac
-            time_offset_s = dist_i / v_eff
-            wp_lat, wp_lon = destination_point(s_lat, s_lon, h_eff, dist_i)
-            wp_time = utc_iso(now_dt + timedelta(seconds=time_offset_s))
-            waypoints.append(
-                Waypoint(
-                    latitude=round(wp_lat, 7),
-                    longitude=round(wp_lon, 7),
-                    distance_m=round(dist_i, 2),
-                    predicted_timestamp=wp_time,
-                )
+        if algorithm_version == AlgorithmVersion.ROAD_AWARE_V2.value and route_points and len(route_points) >= 2:
+            resampled = resample_polyline_waypoints(
+                s_lat,
+                s_lon,
+                route_points,
+                target_distance_m=d_p,
+                waypoint_count=WAYPOINT_COUNT,
             )
-            path_points.append((wp_lat, wp_lon))
+            if len(resampled) == WAYPOINT_COUNT:
+                road_matched = True
+                for wp_lat, wp_lon, dist_i in resampled:
+                    time_offset_s = dist_i / v_eff
+                    wp_time = utc_iso(now_dt + timedelta(seconds=time_offset_s))
+                    waypoints.append(
+                        Waypoint(
+                            latitude=round(wp_lat, 7),
+                            longitude=round(wp_lon, 7),
+                            distance_m=round(dist_i, 2),
+                            predicted_timestamp=wp_time,
+                        )
+                    )
+                    path_points.append((wp_lat, wp_lon))
 
-        polygon_dict = build_corridor_polygon_geojson(path_points, half_width_m=HALF_WIDTH)
+        if not waypoints:
+            for i in range(1, WAYPOINT_COUNT + 1):
+                frac = i / float(WAYPOINT_COUNT)
+                dist_i = d_p * frac
+                time_offset_s = dist_i / v_eff
+                wp_lat, wp_lon = destination_point(s_lat, s_lon, h_eff, dist_i)
+                wp_time = utc_iso(now_dt + timedelta(seconds=time_offset_s))
+                waypoints.append(
+                    Waypoint(
+                        latitude=round(wp_lat, 7),
+                        longitude=round(wp_lon, 7),
+                        distance_m=round(dist_i, 2),
+                        predicted_timestamp=wp_time,
+                    )
+                )
+                path_points.append((wp_lat, wp_lon))
+
+        eff_half_width = HALF_WIDTH
+        if algorithm_version == AlgorithmVersion.UNCERTAINTY_AWARE_V3.value:
+            uncert = gps_accuracy_m if gps_accuracy_m is not None else 4.0
+            eff_half_width = min(15.0, HALF_WIDTH + min(uncert, 8.0) * 0.5)
+
+        polygon_dict = build_corridor_polygon_geojson(path_points, half_width_m=eff_half_width)
 
         return CorridorPrediction(
             emergency_id=emergency_id,
             vehicle_id=vehicle_id or emergency_id,
             emergency_type=emergency_type,
             route_version=route_version,
+            algorithm_version=algorithm_version,
+            road_matched=road_matched,
+            route_provider=route_provider,
             raw_location=LatLonPoint(latitude=raw_lat, longitude=raw_lon),
             smoothed_location=LatLonPoint(latitude=s_lat, longitude=s_lon),
             effective_speed_mps=round(v_eff, 3),
             speed_kmh=round(validated_speed, 2),
             raw_heading=round(norm_heading, 2),
             effective_heading=round(h_eff, 2),
+            gps_uncertainty_m=gps_accuracy_m,
             prediction_distance_m=round(d_p, 2),
             waypoints=waypoints,
             corridor_polygon=GeoJSONPolygon(**polygon_dict),
@@ -532,6 +596,13 @@ class CorridorDecisionEngine:
                     "eta_sec": eta_sec,
                 }
             )
+
+        # Sort once by longitudinal_m for O(log N) adjacent-lane neighbor lookups
+        sorted_items = sorted(
+            [item for item in precomputed if item["veh"].location_sharing],
+            key=lambda x: x["long_m"],
+        )
+        sorted_longs = [x["long_m"] for x in sorted_items]
 
         evaluations: List[VehicleEvaluation] = []
         now_iso = utc_iso()
@@ -665,7 +736,8 @@ class CorridorDecisionEngine:
                         safety_status = SafetyStatus.OBSTRUCTING
                         left_blocked, right_blocked = self._check_adjacent_space(
                             target_item=item,
-                            all_items=precomputed,
+                            sorted_items=sorted_items,
+                            sorted_longs=sorted_longs,
                         )
                         if veh.left_lane_available is False:
                             left_blocked = True
@@ -735,6 +807,23 @@ class CorridorDecisionEngine:
                     advisory = "Path clear."
 
             action_changed = action != veh.last_dispatched_action
+            alert_severity = _compute_alert_severity(action, dist_m, eta_sec, safety_status)
+            why_advisory = {
+                "algorithm_version": corridor.algorithm_version,
+                "safety_status": safety_status.value,
+                "distance_m": round(dist_m, 2),
+                "longitudinal_m": round(long_m, 2),
+                "lateral_offset_m": round(abs_lat_m, 2),
+                "heading_diff_deg": round(heading_diff, 2),
+                "eta_sec": round(eta_sec, 2),
+                "s_p": scores.proximity_score,
+                "s_o": scores.spatial_score,
+                "s_eta": scores.eta_score,
+                "s_obs": s_obs,
+                "directional_guidance_permitted": directional_permitted,
+                "gps_accuracy_m": veh.gps_accuracy_m,
+                "road_geometry_verified": veh.road_geometry_verified,
+            }
             evaluations.append(
                 VehicleEvaluation(
                     vehicle_id=veh.vehicle_id,
@@ -760,11 +849,14 @@ class CorridorDecisionEngine:
                     previous_action=veh.last_dispatched_action,
                     action_changed=action_changed,
                     alert_stage=_action_stage(action),
+                    alert_severity=alert_severity,
                     route_version=corridor.route_version,
+                    algorithm_version=corridor.algorithm_version,
                     safety_status=safety_status,
                     safer_side=safer_side,
                     reason=reason,
                     advisory_message=advisory,
+                    why_advisory=why_advisory,
                     evaluated_at=now_iso,
                 )
             )
@@ -775,7 +867,8 @@ class CorridorDecisionEngine:
     @staticmethod
     def _check_adjacent_space(
         target_item: dict,
-        all_items: list[dict],
+        sorted_items: list[dict],
+        sorted_longs: list[float],
     ) -> Tuple[bool, bool]:
         """Determine whether left/right lateral zones are blocked by active vehicles within +/-25m."""
         target_id = target_item["veh"].vehicle_id
@@ -785,11 +878,13 @@ class CorridorDecisionEngine:
         left_blocked = False
         right_blocked = False
 
-        for other in all_items:
+        lo = bisect_left(sorted_longs, target_long - ADJACENT_LONGITUDINAL_CHECK_M)
+        hi = bisect_right(sorted_longs, target_long + ADJACENT_LONGITUDINAL_CHECK_M)
+
+        for idx in range(lo, hi):
+            other = sorted_items[idx]
             other_veh: VehicleInput = other["veh"]
-            if other_veh.vehicle_id == target_id or not other_veh.location_sharing:
-                continue
-            if abs(other["long_m"] - target_long) > ADJACENT_LONGITUDINAL_CHECK_M:
+            if other_veh.vehicle_id == target_id:
                 continue
 
             delta_lat = other["signed_lat_m"] - target_lat
@@ -797,6 +892,8 @@ class CorridorDecisionEngine:
                 left_blocked = True
             if 1.5 <= delta_lat <= 6.0:
                 right_blocked = True
+            if left_blocked and right_blocked:
+                break
 
         return left_blocked, right_blocked
 

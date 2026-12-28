@@ -34,6 +34,35 @@ class ActionType(str, Enum):
     SLOW_DOWN_AND_KEEP_CLEAR = "SLOW_DOWN_AND_KEEP_CLEAR"
 
 
+class AlertSeverity(str, Enum):
+    NOMINAL = "NOMINAL"
+    WARNING = "WARNING"
+    URGENT = "URGENT"
+    CRITICAL = "CRITICAL"
+    PASSED = "PASSED"
+    CLEARED = "CLEARED"
+    EXPIRED = "EXPIRED"
+    CONNECTION_UNAVAILABLE = "CONNECTION_UNAVAILABLE"
+
+
+class DeliveryStatus(str, Enum):
+    CREATED = "CREATED"
+    QUEUED = "QUEUED"
+    SUBMITTED_TO_PROVIDER = "SUBMITTED_TO_PROVIDER"
+    PROVIDER_ACCEPTED = "PROVIDER_ACCEPTED"
+    DEVICE_RECEIPT_CONFIRMED = "DEVICE_RECEIPT_CONFIRMED"
+    DISPLAYED = "DISPLAYED"
+    ACKNOWLEDGED = "ACKNOWLEDGED"
+    EXPIRED = "EXPIRED"
+    FAILED = "FAILED"
+
+
+class AlgorithmVersion(str, Enum):
+    BASELINE_V1 = "baseline_v1"
+    ROAD_AWARE_V2 = "road_aware_v2"
+    UNCERTAINTY_AWARE_V3 = "uncertainty_aware_v3"
+
+
 class SafetyStatus(str, Enum):
     CLEAR = "CLEAR"
     OPPOSITE_DIRECTION = "OPPOSITE_DIRECTION"
@@ -114,11 +143,14 @@ class VehicleEvaluation(BaseModel):
     previous_action: ActionType
     action_changed: bool
     alert_stage: str = "NONE"
+    alert_severity: AlertSeverity = AlertSeverity.NOMINAL
     route_version: int = 1
+    algorithm_version: str = AlgorithmVersion.BASELINE_V1.value
     safety_status: SafetyStatus
     safer_side: Optional[str] = None
     reason: str
     advisory_message: str = "Path clear."
+    why_advisory: Dict[str, Any] = Field(default_factory=dict)
     evaluated_at: str
 
 
@@ -127,12 +159,16 @@ class CorridorPrediction(BaseModel):
     vehicle_id: Optional[str] = None
     emergency_type: EmergencyType
     route_version: int = 1
+    algorithm_version: str = AlgorithmVersion.BASELINE_V1.value
+    road_matched: bool = False
+    route_provider: Optional[str] = None
     raw_location: LatLonPoint
     smoothed_location: LatLonPoint
     effective_speed_mps: float
     speed_kmh: float
     raw_heading: float
     effective_heading: float
+    gps_uncertainty_m: Optional[float] = None
     prediction_distance_m: float
     waypoints: List[Waypoint]
     corridor_polygon: GeoJSONPolygon
@@ -318,7 +354,7 @@ class WebSocketTrace(BaseModel):
 
 
 class WebSocketEnvelope(BaseModel):
-    schema_version: str = "1.0"
+    schema_version: str = "2.0"
     event: str
     event_id: str = Field(default_factory=lambda: str(uuid4()))
     timestamp: str = Field(default_factory=utc_iso)
@@ -326,3 +362,67 @@ class WebSocketEnvelope(BaseModel):
     vehicle_id: Optional[str] = None
     payload: Dict[str, Any] = Field(default_factory=dict)
     trace: Optional[WebSocketTrace] = None
+
+
+class AlertReceiptRequest(BaseModel):
+    alert_id: Optional[str] = None
+    event_id: Optional[str] = None
+    emergency_id: Optional[str] = None
+    status: DeliveryStatus = DeliveryStatus.DEVICE_RECEIPT_CONFIRMED
+    channel: str = Field(default="ws", pattern=r"^(ws|fcm|web_push)$")
+    client_received_at: Optional[str] = None
+    client_displayed_at: Optional[str] = None
+
+
+class ConsentUpdateRequest(BaseModel):
+    location_sharing: bool = True
+    notifications_enabled: bool = True
+    analytics_consent: bool = True
+    withdraw_completely: bool = False
+    retention_days: int = Field(default=7, ge=1, le=90)
+
+
+class EmergencyVehicleEnrollRequest(BaseModel):
+    vehicle_id: str = Field(..., pattern=ID_PATTERN)
+    dispatch_type: EmergencyType = EmergencyType.AMBULANCE
+    agency_name: str = Field(default="Municipal Emergency Response", max_length=120)
+    authorized: bool = True
+
+
+class RoutePreviewRequest(BaseModel):
+    origin_latitude: float = Field(..., ge=-90.0, le=90.0)
+    origin_longitude: float = Field(..., ge=-180.0, le=180.0)
+    destination_latitude: float = Field(..., ge=-90.0, le=90.0)
+    destination_longitude: float = Field(..., ge=-180.0, le=180.0)
+    use_road_routing: bool = True
+
+
+class WebPushSubscriptionRequest(BaseModel):
+    subscription: Dict[str, Any]
+
+
+class ResearchScenarioRunRequest(BaseModel):
+    scenario_id: str = Field(default="ahead_corridor", max_length=64)
+    algorithm_version: AlgorithmVersion = AlgorithmVersion.BASELINE_V1
+    seed: int = Field(default=42, ge=0, le=1000000)
+    vehicle_count: int = Field(default=10, ge=2, le=1000)
+    gps_noise_m: float = Field(default=0.0, ge=0.0, le=30.0)
+    stale_fraction: float = Field(default=0.0, ge=0.0, le=0.5)
+    packet_loss_pct: float = Field(default=0.0, ge=0.0, le=50.0)
+    network_delay_ms: float = Field(default=0.0, ge=0.0, le=5000.0)
+    concurrent_emergencies: int = Field(default=1, ge=1, le=3)
+    ticks: int = Field(default=10, ge=1, le=60)
+
+
+class ResearchBenchmarkRequest(BaseModel):
+    vehicle_counts: List[int] = Field(default_factory=lambda: [4, 10, 20, 50, 100, 250, 500, 1000])
+    seed: int = Field(default=42, ge=0, le=1000000)
+    ticks_per_scale: int = Field(default=5, ge=1, le=30)
+    algorithms: List[str] = Field(
+        default_factory=lambda: [
+            "radius_baseline",
+            AlgorithmVersion.BASELINE_V1.value,
+            AlgorithmVersion.ROAD_AWARE_V2.value,
+            AlgorithmVersion.UNCERTAINTY_AWARE_V3.value,
+        ]
+    )

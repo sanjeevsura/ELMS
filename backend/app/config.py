@@ -41,6 +41,12 @@ CRITICAL_DISTANCE_M: float = 35.0
 ADJACENT_LONGITUDINAL_CHECK_M: float = 25.0
 MAX_DIRECTIONAL_GPS_ACCURACY_M: float = 8.0
 DEFAULT_TELEMETRY_TTL_SEC: float = 30.0
+MIN_MOVEMENT_CONFIDENCE_KMH: float = 1.5
+
+# Configurable presentation severity profile (does not alter research radii above)
+SEVERITY_WARNING_M: float = 350.0
+SEVERITY_URGENT_M: float = 200.0
+SEVERITY_CRITICAL_M: float = 120.0
 
 
 class Settings(BaseSettings):
@@ -53,8 +59,8 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "ELMS Backend"
-    APP_VERSION: str = "1.1.0"
-    SCHEMA_VERSION: str = "1.0"
+    APP_VERSION: str = "2.0.0"
+    SCHEMA_VERSION: str = "2.0"
     HOST: str = "0.0.0.0"
     PORT: int = 8000
 
@@ -71,8 +77,15 @@ class Settings(BaseSettings):
     GPS_MAX_JUMP_SPEED_KMH: float = 300.0
     GPS_MAX_DIRECTIONAL_ACCURACY_M: float = MAX_DIRECTIONAL_GPS_ACCURACY_M
     TELEMETRY_TTL_SEC: float = DEFAULT_TELEMETRY_TTL_SEC
+    ALERT_EXPIRY_SEC: float = 45.0
+    MISSION_STALE_EXPIRY_SEC: float = 1800.0
     SIMULATION_INTERVAL: float = 1.0
     SIMULATION_SEED: int = 42
+
+    # Experimental Road-Aware Routing (disabled by default in operational baseline)
+    ENABLE_ROAD_ROUTING: bool = False
+    OSRM_BASE_URL: str = "https://router.project-osrm.org"
+    ROUTE_DEVIATION_THRESHOLD_M: float = 35.0
 
     AUTH_SECRET_KEY: str = "elms-dev-ephemeral-secret-override-in-env"
     AUTH_TOKEN_TTL_SEC: int = 86400

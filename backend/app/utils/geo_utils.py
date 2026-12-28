@@ -217,3 +217,47 @@ def project_point_onto_path(
         cum_len += seg_len
 
     return best_longitudinal, best_signed_lat, abs(best_signed_lat)
+
+
+def resample_polyline_waypoints(
+    origin_lat: float,
+    origin_lon: float,
+    polyline_lat_lon: Sequence[Tuple[float, float]],
+    target_distance_m: float,
+    waypoint_count: int = 6,
+) -> List[Tuple[float, float, float]]:
+    """
+    Walk along a road-matched polyline starting near (origin_lat, origin_lon)
+    and return `waypoint_count` evenly spaced points up to `target_distance_m`.
+
+    Returns list of (lat, lon, cumulative_distance_m).
+    """
+    if not polyline_lat_lon or target_distance_m <= 0.0:
+        return []
+
+    pts = [(origin_lat, origin_lon)] + list(polyline_lat_lon)
+    cum_dists: List[float] = [0.0]
+    for i in range(1, len(pts)):
+        seg = haversine_distance_m(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1])
+        cum_dists.append(cum_dists[-1] + seg)
+
+    total_len = cum_dists[-1]
+    if total_len < 1e-3:
+        return []
+
+    capped_dist = min(target_distance_m, total_len)
+    result: List[Tuple[float, float, float]] = []
+    for k in range(1, waypoint_count + 1):
+        d = capped_dist * (k / float(waypoint_count))
+        # Locate segment containing d
+        for idx in range(len(pts) - 1):
+            d0 = cum_dists[idx]
+            d1 = cum_dists[idx + 1]
+            if d <= d1 or idx == len(pts) - 2:
+                span = max(1e-6, d1 - d0)
+                t = max(0.0, min(1.0, (d - d0) / span))
+                lat = pts[idx][0] + t * (pts[idx + 1][0] - pts[idx][0])
+                lon = pts[idx][1] + t * (pts[idx + 1][1] - pts[idx][1])
+                result.append((lat, lon, d))
+                break
+    return result

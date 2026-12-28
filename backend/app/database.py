@@ -107,6 +107,17 @@ class DatabaseManager:
         await self.db.alerts.create_index([("alert_id", ASCENDING)], unique=True, name="alerts_id_unique")
         await self.db.alerts.create_index([("vehicle_id", ASCENDING), ("created_at", DESCENDING)], name="alerts_vehicle_created")
         await self.db.alerts.create_index([("emergency_id", ASCENDING), ("created_at", DESCENDING)], name="alerts_emergency_created")
+        await self.db.alerts.create_index([("expires_at", ASCENDING)], name="alerts_expires_at")
+
+        await self.db.notification_receipts.create_index([("alert_id", ASCENDING)], unique=True, name="receipts_alert_unique")
+        await self.db.notification_receipts.create_index([("emergency_id", ASCENDING), ("updated_at", DESCENDING)], name="receipts_emergency_updated")
+
+        await self.db.emergency_vehicles.create_index([("vehicle_id", ASCENDING)], unique=True, name="emg_vehicles_id_unique")
+        await self.db.user_consent.create_index([("vehicle_id", ASCENDING)], unique=True, name="consent_vehicle_unique")
+        await self.db.web_push_subscriptions.create_index([("vehicle_id", ASCENDING)], unique=True, name="webpush_vehicle_unique")
+        await self.db.audit_events.create_index([("created_at", DESCENDING)], name="audit_created_desc")
+        await self.db.audit_events.create_index([("entity_id", ASCENDING), ("created_at", DESCENDING)], name="audit_entity_created")
+        await self.db.research_experiments.create_index([("experiment_id", ASCENDING)], unique=True, name="research_exp_unique")
 
         await self.db.metrics.create_index([("simulation_run_id", ASCENDING), ("cycle_id", ASCENDING)], name="metrics_run_cycle")
         await self.db.metrics.create_index([("timestamp", DESCENDING)], name="metrics_timestamp")

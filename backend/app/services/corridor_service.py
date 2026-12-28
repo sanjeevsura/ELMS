@@ -9,14 +9,18 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import timedelta
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
+from app.config import get_settings
 from app.database import db_manager
 from app.engine import VehicleInput, engine
 from app.metrics import metrics_collector
 from app.models import (
     ActionType,
+    AlertSeverity,
+    DeliveryStatus,
     EmergencyStatus,
     EmergencyType,
     EmergencyUpdateRequest,
@@ -25,7 +29,7 @@ from app.models import (
 )
 from app.notification_service import NotificationService
 from app.services.vehicle_service import vehicle_service
-from app.utils.time_utils import elapsed_ms, utc_iso
+from app.utils.time_utils import elapsed_ms, utc_iso, utc_now
 from app.websocket_manager import ws_manager
 
 logger = logging.getLogger(__name__)
@@ -225,7 +229,9 @@ class CorridorService:
                     ev.action_changed = eff_action != ev.previous_action
 
             if ev.action_changed:
-                dispatched_at = utc_iso()
+                dispatched_dt = utc_now()
+                dispatched_at = utc_iso(dispatched_dt)
+                expires_at = utc_iso(dispatched_dt + timedelta(seconds=get_settings().ALERT_EXPIRY_SEC))
                 existing_ack = False
                 existing_ack_at = None
                 if eff_action != ActionType.NO_ALERT:
@@ -237,19 +243,24 @@ class CorridorService:
                         "assigned_action": eff_action.value,
                         "previous_action": ev.previous_action.value,
                         "alert_stage": ev.alert_stage,
+                        "alert_severity": ev.alert_severity.value,
                         "route_version": route_version,
+                        "algorithm_version": ev.algorithm_version,
                         "reason": eff_reason,
                         "advisory_message": eff_advisory,
+                        "why_advisory": ev.why_advisory,
                         "obstruction_score": ev.obstruction_score,
                         "distance_m": ev.distance_m,
                         "lateral_offset_m": ev.lateral_offset_m,
                         "eta_seconds": ev.eta_sec,
                         "safety_status": eff_safety.value,
+                        "delivery_status": DeliveryStatus.CREATED.value,
                         "acknowledged": False,
                         "is_simulated": ev.is_simulated,
                         "simulation_run_id": eff_sim_run_id if is_sim else None,
                         "created_at": dispatched_at,
                         "dispatched_at": dispatched_at,
+                        "expires_at": expires_at,
                         "acknowledged_at": None,
                     }
                     await db.alerts.insert_one(alert_doc)
@@ -266,9 +277,12 @@ class CorridorService:
                         "alert_id": alert_id,
                         "emergency_type": emg_type.value,
                         "route_version": route_version,
+                        "algorithm_version": ev.algorithm_version,
                         "action": eff_action.value,
                         "previous_action": ev.previous_action.value,
                         "alert_stage": ev.alert_stage,
+                        "alert_severity": ev.alert_severity.value,
+                        "expires_at": expires_at,
                         "action_changed": True,
                         "obstruction_score": ev.obstruction_score,
                         "component_scores": ev.component_scores.model_dump(),
@@ -280,6 +294,7 @@ class CorridorService:
                         "safer_side": ev.safer_side,
                         "reason": eff_reason,
                         "advisory_message": eff_advisory,
+                        "why_advisory": ev.why_advisory,
                         "gps_accuracy_m": ev.gps_accuracy_m,
                         "directional_guidance_permitted": ev.directional_guidance_permitted,
                         "is_simulated": ev.is_simulated,
@@ -297,6 +312,37 @@ class CorridorService:
                     payload=targeted_event,
                     device_token=token_map.get(ev.vehicle_id),
                 )
+                if alert_id:
+                    provider_status = (
+                        DeliveryStatus.PROVIDER_ACCEPTED.value
+                        if delivery.get("fcm_sent")
+                        else (DeliveryStatus.SUBMITTED_TO_PROVIDER.value if delivery.get("ws_sent") else DeliveryStatus.QUEUED.value)
+                    )
+                    await db.alerts.update_one(
+                        {"alert_id": alert_id},
+                        {"$set": {"delivery_status": provider_status, "event_id": targeted_event["event_id"]}},
+                    )
+                    await db.notification_receipts.update_one(
+                        {"alert_id": alert_id},
+                        {
+                            "$set": {
+                                "alert_id": alert_id,
+                                "event_id": targeted_event["event_id"],
+                                "emergency_id": emergency_id,
+                                "vehicle_id": ev.vehicle_id,
+                                "status": provider_status,
+                                "ws_sent": bool(delivery.get("ws_sent")),
+                                "fcm_provider_accepted": bool(delivery.get("fcm_sent")),
+                                "fcm_dispatch_latency_ms": delivery.get("fcm_dispatch_latency_ms"),
+                                "device_receipt_confirmed": False,
+                                "displayed": False,
+                                "acknowledged": False,
+                                "created_at": dispatched_at,
+                                "updated_at": dispatched_at,
+                            }
+                        },
+                        upsert=True,
+                    )
                 if delivery.get("fcm_dispatch_latency_ms") is not None:
                     fcm_latencies_ms.append(float(delivery["fcm_dispatch_latency_ms"]))
                 if delivery["success"]:
@@ -309,10 +355,16 @@ class CorridorService:
                                 "assigned_action": eff_action.value,
                                 "safety_status": eff_safety.value,
                                 "alert_stage": ev.alert_stage,
+                                "alert_severity": ev.alert_severity.value,
                                 "route_version": route_version,
                                 "obstruction_score": ev.obstruction_score,
                                 "eta_sec": ev.eta_sec,
+                                "distance_m": ev.distance_m,
+                                "advisory_message": eff_advisory,
+                                "reason": eff_reason,
+                                "why_advisory": ev.why_advisory,
                                 "last_alert_id": alert_id,
+                                "expires_at": expires_at,
                                 "acknowledged": existing_ack,
                                 "acknowledged_at": existing_ack_at,
                                 "is_simulated": is_sim,
@@ -343,9 +395,14 @@ class CorridorService:
                             "assigned_action": eff_action.value,
                             "safety_status": eff_safety.value,
                             "alert_stage": ev.alert_stage,
+                            "alert_severity": ev.alert_severity.value,
                             "route_version": route_version,
                             "obstruction_score": ev.obstruction_score,
                             "eta_sec": ev.eta_sec,
+                            "distance_m": ev.distance_m,
+                            "advisory_message": eff_advisory,
+                            "reason": eff_reason,
+                            "why_advisory": ev.why_advisory,
                             "last_alert_id": alert_id,
                             "acknowledged": existing_ack,
                             "acknowledged_at": existing_ack_at,
@@ -366,8 +423,10 @@ class CorridorService:
                     payload={
                         "emergency_type": emg_type.value,
                         "route_version": route_version,
+                        "algorithm_version": ev.algorithm_version,
                         "action": eff_action.value,
                         "alert_stage": ev.alert_stage,
+                        "alert_severity": ev.alert_severity.value,
                         "action_changed": False,
                         "obstruction_score": ev.obstruction_score,
                         "component_scores": ev.component_scores.model_dump(),
@@ -379,6 +438,7 @@ class CorridorService:
                         "safer_side": ev.safer_side,
                         "reason": eff_reason,
                         "advisory_message": eff_advisory,
+                        "why_advisory": ev.why_advisory,
                         "gps_accuracy_m": ev.gps_accuracy_m,
                         "directional_guidance_permitted": ev.directional_guidance_permitted,
                         "is_simulated": ev.is_simulated,

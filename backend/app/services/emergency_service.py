@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from app.database import db_manager
 from app.engine import engine
@@ -12,9 +12,10 @@ from app.models import (
     EmergencyStatus,
     EmergencyUpdateRequest,
 )
+from app.services.audit_service import audit_service
 from app.services.corridor_service import corridor_service
 from app.services.vehicle_service import vehicle_service
-from app.utils.time_utils import utc_iso
+from app.utils.time_utils import utc_iso, utc_now
 from app.websocket_manager import ws_manager
 
 
@@ -121,6 +122,18 @@ class EmergencyService:
             bypass_jump_check=True,
         )
 
+        await audit_service.record_event(
+            action="MISSION_STARTED",
+            entity_type="emergency",
+            entity_id=req.emergency_id,
+            actor_id=req.vehicle_id or req.emergency_id,
+            actor_role="emergency",
+            details={
+                "emergency_type": req.emergency_type.value,
+                "is_simulated": req.is_simulated,
+            },
+        )
+
         return {
             "status": EmergencyStatus.ACTIVE.value,
             "emergency_id": req.emergency_id,
@@ -151,9 +164,19 @@ class EmergencyService:
                     "status": EmergencyStatus.STOPPED.value,
                     "predicted_path": [],
                     "corridor_polygon": None,
+                    "stopped_at": now,
                     "updated_at": now,
                 }
             },
+        )
+
+        await audit_service.record_event(
+            action="MISSION_STOPPED",
+            entity_type="emergency",
+            entity_id=emergency_id,
+            actor_id=existing.get("vehicle_id", emergency_id),
+            actor_role="emergency",
+            details={"affected_vehicles": len(affected_states)},
         )
 
         # ELMS-002 fix: Remove ONLY states tied to this emergency_id; concurrent emergencies stay intact!
@@ -227,6 +250,70 @@ class EmergencyService:
             "corridor_classification": "PREDICTED_ALERT_REGION",
             "nearby_vehicles": nearby,
             "last_calculation_at": doc.get("last_calculation_at"),
+        }
+
+    async def list_active_emergencies(self) -> List[Dict[str, Any]]:
+        db = db_manager.require_db()
+        docs = await db.emergencies.find(
+            {"status": EmergencyStatus.ACTIVE.value}, {"_id": 0}
+        ).sort("updated_at", -1).to_list(length=100)
+        return docs
+
+    async def list_mission_history(self, limit: int = 50) -> List[Dict[str, Any]]:
+        db = db_manager.require_db()
+        docs = await db.emergencies.find({}, {"_id": 0}).sort("updated_at", -1).limit(limit).to_list(length=limit)
+        return docs
+
+    async def get_mission_report(self, emergency_id: str) -> Dict[str, Any]:
+        db = db_manager.require_db()
+        doc = await db.emergencies.find_one({"emergency_id": emergency_id}, {"_id": 0})
+        if not doc:
+            raise KeyError(f"Emergency '{emergency_id}' not found.")
+
+        alerts = await db.alerts.find({"emergency_id": emergency_id}, {"_id": 0}).to_list(length=2000)
+        receipts = await db.notification_receipts.find({"emergency_id": emergency_id}, {"_id": 0}).to_list(length=2000)
+        acks = await db.acknowledgements.find({"emergency_id": emergency_id}, {"_id": 0}).to_list(length=2000)
+
+        unique_participants = sorted({a.get("vehicle_id", "") for a in alerts if a.get("vehicle_id")})
+        confirmed_receipts = sum(1 for r in receipts if r.get("device_receipt_confirmed"))
+        displayed_count = sum(1 for r in receipts if r.get("displayed"))
+        ack_rtts = [float(a["ack_roundtrip_ms"]) for a in acks if a.get("ack_roundtrip_ms") is not None]
+
+        duration_sec = 0.0
+        try:
+            from datetime import datetime, timezone
+            start_s = doc.get("created_at")
+            end_s = doc.get("stopped_at") or doc.get("updated_at") or utc_iso()
+            if start_s and end_s:
+                t0 = datetime.fromisoformat(start_s.replace("Z", "+00:00"))
+                t1 = datetime.fromisoformat(end_s.replace("Z", "+00:00"))
+                duration_sec = max(0.0, round((t1 - t0).total_seconds(), 1))
+        except Exception:
+            duration_sec = 0.0
+
+        return {
+            "emergency_id": emergency_id,
+            "vehicle_id": doc.get("vehicle_id", emergency_id),
+            "emergency_type": doc.get("emergency_type"),
+            "status": doc.get("status"),
+            "is_simulated": bool(doc.get("is_simulated", False)),
+            "created_at": doc.get("created_at"),
+            "stopped_at": doc.get("stopped_at"),
+            "duration_sec": duration_sec,
+            "route_version": doc.get("route_version", 1),
+            "total_alerts_dispatched": len(alerts),
+            "unique_instructed_vehicles": len(unique_participants),
+            "provider_accepted_count": sum(1 for r in receipts if r.get("fcm_provider_accepted") or r.get("ws_sent")),
+            "confirmed_device_receipts": confirmed_receipts,
+            "displayed_count": displayed_count,
+            "acknowledged_count": len(acks),
+            "ack_roundtrip_mean_ms": round(sum(ack_rtts) / len(ack_rtts), 2) if ack_rtts else None,
+            "ack_roundtrip_max_ms": round(max(ack_rtts), 2) if ack_rtts else None,
+            "advisory_note": (
+                "Acknowledgements confirm receipt of the advisory on the driver device; "
+                "they do not measure or guarantee physical lane clearance."
+            ),
+            "generated_at": utc_iso(utc_now()),
         }
 
 

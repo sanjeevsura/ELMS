@@ -5,9 +5,11 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
 
 from app.models import (
+    ConsentUpdateRequest,
     VehicleFcmTokenRequest,
     VehicleLocationUpdateRequest,
     VehicleRegisterRequest,
+    WebPushSubscriptionRequest,
 )
 from app.security import require_session
 from app.services.vehicle_service import vehicle_service
@@ -64,6 +66,30 @@ async def delete_vehicle(vehicle_id: str) -> dict:
         return await vehicle_service.delete_vehicle(vehicle_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/{vehicle_id}/consent", dependencies=[require_session(allowed_roles=["driver", "researcher"], subject_param="vehicle_id")])
+async def get_vehicle_consent(vehicle_id: str) -> dict:
+    try:
+        return await vehicle_service.get_consent(vehicle_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/{vehicle_id}/consent", dependencies=[require_session(allowed_roles=["driver", "researcher"], subject_param="vehicle_id")])
+async def update_vehicle_consent(vehicle_id: str, req: ConsentUpdateRequest) -> dict:
+    try:
+        return await vehicle_service.update_consent(vehicle_id, req)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/{vehicle_id}/web-push", dependencies=[require_session(allowed_roles=["driver", "researcher"], subject_param="vehicle_id")])
+async def register_web_push_subscription(vehicle_id: str, req: WebPushSubscriptionRequest) -> dict:
+    try:
+        return await vehicle_service.save_web_push_subscription(vehicle_id, req.subscription)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
