@@ -24,7 +24,7 @@ from app.models import (
 )
 from app.notification_service import NotificationService
 from app.services.vehicle_service import vehicle_service
-from app.utils.time_utils import accepted_telemetry_time, elapsed_ms, utc_iso, utc_now
+from app.utils.time_utils import accepted_telemetry_time, elapsed_ms, guidance_expiry, parse_utc, utc_iso, utc_now
 from app.websocket_manager import ws_manager
 
 logger = logging.getLogger(__name__)
@@ -89,7 +89,12 @@ class CorridorService:
 
         vehicle_inputs: List[VehicleInput] = []
         token_map: Dict[str, Optional[str]] = {}
+        guidance_deadlines = {}
+        previous_alert_ids = {}
         for v in nearby_docs:
+            deadline = guidance_expiry(v, observed_at)
+            if deadline is None or deadline <= utc_now():
+                continue
             coords = v.get("location", {}).get("coordinates", [0.0, 0.0])
             raw_action = v.get("last_dispatched_action", ActionType.NO_ALERT.value)
             try:
@@ -98,6 +103,13 @@ class CorridorService:
                 prev_action = ActionType.NO_ALERT
 
             vid = v["vehicle_id"]
+            previous_deadline = parse_utc(v.get("guidance_valid_until"))
+            if (previous_deadline is None or previous_deadline <= utc_now()
+                    or v.get("guidance_emergency_id") != emergency_id):
+                prev_action = ActionType.NO_ALERT
+            else:
+                previous_alert_ids[vid] = v.get("guidance_alert_id")
+            guidance_deadlines[vid] = deadline
             token_map[vid] = v.get("fcm_token") or v.get("device_token")
             vehicle_inputs.append(
                 VehicleInput(
@@ -149,6 +161,10 @@ class CorridorService:
         fcm_latencies_ms: List[float] = []
 
         for ev in evaluations:
+            deadline = guidance_deadlines[ev.vehicle_id]
+            if deadline <= utc_now():
+                continue
+            valid_until = utc_iso(deadline)
             alert_id: Optional[str] = None
             if ev.action_changed:
                 dispatched_at = utc_iso()
@@ -169,6 +185,7 @@ class CorridorService:
                         "acknowledged": False,
                         "is_simulated": ev.is_simulated,
                         "created_at": dispatched_at,
+                        "guidance_valid_until": valid_until,
                         "dispatched_at": dispatched_at,
                         "acknowledged_at": None,
                     }
@@ -186,6 +203,7 @@ class CorridorService:
                         "action": ev.assigned_action.value,
                         "previous_action": ev.previous_action.value,
                         "action_changed": True,
+                        "guidance_valid_until": valid_until,
                         "obstruction_score": ev.obstruction_score,
                         "component_scores": ev.component_scores.model_dump(),
                         "distance_m": ev.distance_m,
@@ -218,7 +236,13 @@ class CorridorService:
                 if delivery["success"]:
                     await db.vehicles.update_one(
                         {"vehicle_id": ev.vehicle_id},
-                        {"$set": {"last_dispatched_action": ev.assigned_action.value, "updated_at": dispatched_at}},
+                        {"$set": {
+                            "last_dispatched_action": ev.assigned_action.value,
+                            "guidance_emergency_id": emergency_id,
+                            "guidance_valid_until": valid_until,
+                            "guidance_alert_id": alert_id,
+                            "updated_at": dispatched_at,
+                        }},
                     )
                 if alert_id:
                     dispatched_alerts.append(
@@ -241,6 +265,8 @@ class CorridorService:
                         "emergency_type": emg_type.value,
                         "action": ev.assigned_action.value,
                         "action_changed": False,
+                        "guidance_valid_until": valid_until,
+                        "alert_id": previous_alert_ids.get(ev.vehicle_id),
                         "obstruction_score": ev.obstruction_score,
                         "component_scores": ev.component_scores.model_dump(),
                         "distance_m": ev.distance_m,
@@ -264,6 +290,15 @@ class CorridorService:
                     },
                 )
                 await ws_manager.send_to_driver(ev.vehicle_id, telemetry_event)
+                await db.vehicles.update_one(
+                    {"vehicle_id": ev.vehicle_id},
+                    {"$set": {
+                        "last_dispatched_action": ev.assigned_action.value,
+                        "guidance_emergency_id": emergency_id,
+                        "guidance_valid_until": valid_until,
+                        "guidance_alert_id": previous_alert_ids.get(ev.vehicle_id) if ev.assigned_action != ActionType.NO_ALERT else None,
+                    }},
+                )
 
         obstructing_count = sum(
             1

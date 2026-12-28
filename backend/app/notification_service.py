@@ -11,11 +11,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from app.config import get_settings
-from app.utils.time_utils import utc_iso
+from app.utils.time_utils import parse_utc, utc_iso, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -179,7 +180,15 @@ class NotificationService:
         obstruction_score = inner.get("obstruction_score")
         alert_id = str(inner.get("alert_id") or "")
 
+        deadline = parse_utc(inner.get("guidance_valid_until"))
+        if deadline is None:
+            return False, None
+        ttl_seconds = int((deadline - utc_now()).total_seconds())
+        if ttl_seconds <= 0:
+            return False, None
+
         data_fields = {
+            "guidance_valid_until": str(inner["guidance_valid_until"]),
             "emergency_id": emergency_id,
             "vehicle_id": str(vehicle_id),
             "action": action,
@@ -202,6 +211,7 @@ class NotificationService:
             ),
             android=messaging.AndroidConfig(
                 priority="high",
+                ttl=timedelta(seconds=ttl_seconds),
                 notification=messaging.AndroidNotification(
                     channel_id=self.CRITICAL_CHANNEL_ID,
                     priority="max",

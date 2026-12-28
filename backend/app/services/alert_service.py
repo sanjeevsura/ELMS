@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional
 from app.database import db_manager
 from app.metrics import metrics_collector
 from app.models import AlertAcknowledgeRequest
-from app.utils.time_utils import utc_iso, utc_now
+from app.utils.time_utils import parse_utc, utc_iso, utc_now
 from app.websocket_manager import ws_manager
 
 
@@ -37,10 +37,32 @@ class AlertService:
             .limit(limit)
             .to_list(length=limit)
         )
-        active_alert = next((a for a in alerts if not a.get("acknowledged", False)), None)
+        action = "NO_ALERT"
+        active_alert = None
+        guidance_status = "UNAVAILABLE"
+        valid_until = None
+        if vehicle and vehicle.get("guidance_emergency_id"):
+            mission = await db.emergencies.find_one({"emergency_id": vehicle["guidance_emergency_id"]})
+            deadline = parse_utc(vehicle.get("guidance_valid_until"))
+            if not mission or mission.get("status") != "ACTIVE":
+                guidance_status = "INACTIVE"
+            elif deadline is None or deadline <= utc_now():
+                guidance_status = "STALE"
+            else:
+                action = vehicle.get("last_dispatched_action", "NO_ALERT")
+                valid_until = vehicle["guidance_valid_until"]
+                guidance_status = "ACTIVE" if action != "NO_ALERT" else "NO_ALERT"
+                if action != "NO_ALERT":
+                    alert_id = vehicle.get("guidance_alert_id")
+                    if alert_id:
+                        active_alert = await db.alerts.find_one(
+                            {"vehicle_id": vehicle_id, "alert_id": alert_id}, {"_id": 0},
+                        )
         return {
             "vehicle_id": vehicle_id,
-            "current_action": vehicle.get("last_dispatched_action", "NO_ALERT") if vehicle else "NO_ALERT",
+            "current_action": action,
+            "guidance_status": guidance_status,
+            "guidance_valid_until": valid_until,
             "active_alert": active_alert,
             "history": alerts,
             "count": len(alerts),
