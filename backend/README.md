@@ -108,3 +108,14 @@ python -m scripts.benchmark_engine --seed 20261228 --sizes 4 25 100 250 --repeat
 ```
 
 The command checks 11 explicitly expected synthetic scenarios, warms up the engine, then measures full prediction plus evaluation for 30 identical-input runs at each population size. It exports `summary.json` (scenario results, seed, dependency versions, source hashes, median/P95/P99/max, initial targeted count versus broadcast baseline, and unchanged-scene deduplication) and `cycles.csv` (one row per timed cycle). No elapsed-time target is asserted by tests because timing is environment-dependent. The fixed traffic mix is not representative of real road prevalence: the reduction percentage is relative to notifying every synthetic fixture within the 500 m scoring radius. Deduplication measures repeated decisions, not actual network deliveries. Real-world GPS accuracy, network/FCM/phone latency, alert response and safety require separate controlled device and field validation. Do not present these figures as deployed performance.
+
+### Real local MongoDB / socket smoke test
+
+The default suite uses isolated mongomock data. To validate actual MongoDB geospatial indexing, HTTP authorization, targeted WebSocket notifications, receipt deduplication, pause/resume and revocation, start a **disposable, loopback-bound** MongoDB instance on a nonprivileged port (for example 27019) and run:
+
+```bash
+cd backend
+ELMS_TEST_LOCAL_MONGO_PORT=27019 python -m pytest -q tests/test_local_mongo_e2e.py
+```
+
+The test creates an unpredictable uniquely named database and an actual single-worker Uvicorn process on 127.0.0.1 with ephemeral synthetic credentials. It only deletes its own test database. Do not point the test at a production or shared server. FCM is disabled, and credentials are synthetic; loopback HTTP/WS is intentionally not a TLS or mobile-device test. The dedicated backend workflow downloads a checksum-verified MongoDB release on the standard Ubuntu runner, executes the mock suite and real smoke, and runs the benchmark. No deploy or existing remote database access occurs.

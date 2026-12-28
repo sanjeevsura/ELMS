@@ -87,7 +87,9 @@ All mathematical calculations occur strictly inside `backend/`. Neither Flutter 
 
 ---
 
-## Quick Start
+## Quick Start — isolated indoor demonstration only
+
+The ID-only development configuration is not suitable for public access or use on a road. Use a disposable MongoDB database with no real vehicle records. See [the staging review checklist](audit_reports/RELEASE_CANDIDATE.md) and [authenticated backend setup](backend/README.md) before exposing any service.
 
 ### 1. Backend
 
@@ -96,7 +98,7 @@ cd backend
 python -m pip install -r requirements.txt
 cp .env.example .env
 # Ensure MongoDB is running on localhost:27017 (or update MONGODB_URI in .env)
-uvicorn app.main:app --host 0.0.0.0 --port 8000
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
 ### 2. Emergency App (`AMB001`)
@@ -118,7 +120,8 @@ flutter run
 ### Host IP Configuration
 
 - **Android Emulator:** `10.0.2.2:8000` (default in both apps)
-- **Physical Device:** Open the Settings gear icon in either app and enter `<COMPUTER_LAN_IP>:8000` (e.g., `192.168.1.50:8000`), then press **TEST CONNECTION**.
+- **Physical device (private indoor demo):** A deliberately configured private-network development listener may be required; restrict it to the isolated test network. Never use the ID-only backend on the public internet.
+- **Authenticated staging:** In Settings, choose Secure, enter the trusted HTTPS hostname, assigned vehicle ID and unique synthetic access token provisioned through private configuration. Wait for the matching authenticated socket acknowledgement. Driver participation must be explicitly enabled. See the backend README for configuration and the release gates.
 
 ---
 
@@ -129,13 +132,15 @@ flutter run
 | `GET /health` | Backend, MongoDB, index, & WS health |
 | `POST /api/emergency/start` | Start mission & compute initial corridor |
 | `POST /api/emergency/stop` | Stop mission & deactivate corridor |
-| `POST /api/emergency/{id}/update` | Update emergency GPS, score vehicles, broadcast |
+| `POST /api/emergency/{id}/update` | Update mission using fresh observation; compute targeted advisories |
+| `POST /api/emergency/{id}/pause` | Invalidate telemetry/decisions without ending the mission |
 | `GET /api/emergency/{id}/corridor` | Fetch active polygon, path, & nearby vehicles |
 | `POST /api/vehicles/register` | Register driver vehicle (`V102`, etc.) |
-| `POST /api/vehicles/{id}/location` | Update vehicle GPS & `location_sharing` |
+| `POST /api/vehicles/{id}/location` | Update current participating vehicle using fresh GPS and generation |
+| `POST /api/vehicles/{id}/leave` | Revoke consent and remove location/token/live guidance |
 | `GET /api/vehicles/nearby` | MongoDB `2dsphere` geospatial proximity query |
 | `GET /api/alerts/{vehicle_id}` | Retrieve active alert & history |
-| `POST /api/alerts/{vehicle_id}/acknowledge` | Acknowledge instruction & record `ack_roundtrip_ms` |
+| `POST /api/alerts/{vehicle_id}/acknowledge` | Confirm receipt only, not movement or lane clearance; record `ack_roundtrip_ms` |
 | `POST /api/sim/scenario` / `POST /api/sim/spawn` | Spawn deterministic 4-vehicle + `AMB001` scenario |
 | `POST /api/sim/stop` / `pause` / `resume` | Simulation lifecycle controls |
 | `GET /api/metrics/summary` | Mean/Median/P95/P99 latency, alert reduction %, ack stats |
@@ -146,7 +151,7 @@ flutter run
 
 ## Operating modes and simulation safety
 
-Use a dedicated demo MongoDB database (`DATABASE_NAME` in the backend environment) for simulation. Live and simulated missions cannot run together in one backend. Simulation will reject a launch if its emergency ID or canonical demo vehicle IDs (`V101`–`V104`) already belong to real records; it will not silently overwrite or stop them. Updates must match their registered mode, and corridor scoring only considers vehicles in that mode. The mode guard is not a substitute for authentication or a complete multi-mission arbitration system. Use only isolated, authorized test environments.
+Use a dedicated demo MongoDB database (`DATABASE_NAME` in the backend environment) for simulation. Live and simulated missions cannot run together in one backend. Simulation will reject a launch if its emergency ID or canonical demo vehicle IDs (`V101`–`V104`) already belong to real records; it will not silently overwrite or stop them. Updates must match their registered mode, and corridor scoring only considers vehicles in that mode. Production authentication is mandatory, simulation is disabled, and authorization is scoped to each driver's/emergency unit's ID. Overlapping fresh missions use a non-directional caution instead of conflicting lateral instructions. Only one backend worker is supported by the current in-process mission lock; multi-worker coordination remains a separate release gate. Use only isolated, authorized test environments.
 
 ## Research Evaluation & Known Limitations
 
@@ -155,7 +160,9 @@ Use a dedicated demo MongoDB database (`DATABASE_NAME` in the backend environmen
 - **Limitations:**
   - The 7m corridor is a geometric projection around predicted motion, not verified map-matched road-lane boundaries.
   - GPS accuracy, mobile network latency, and driver compliance affect real-world outcomes.
-  - Push notifications use WebSockets while `ENABLE_FCM=false`; Firebase Cloud Messaging hooks (`TODO: FIREBASE_FCM_HOOK`) are prepared for future background delivery.
+  - WebSockets are verified in loopback integration tests. FCM is implemented with high-priority data-only, consent-generation-scoped delivery in secure mode, but real Firebase credentials, device background/foreground presentation, and end-to-end delivery still require controlled verification.
+  - No real-world safety or clear-lane guarantee, no claim of coverage for non-participating drivers. Phone OS location accuracy and permission restrictions must be tested.
+  - For reproducible synthetic CPU and alert-count measurements, run the benchmark command in [backend/README.md](backend/README.md). These are not field or end-to-end network measurements.
 
 ---
 
