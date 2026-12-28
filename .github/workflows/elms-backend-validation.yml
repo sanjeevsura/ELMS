@@ -1,0 +1,59 @@
+name: ELMS backend validation
+on:
+  pull_request:
+    branches: [main, 'ultron/**']
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'backend/**'
+      - '.github/workflows/elms-backend-validation.yml'
+permissions:
+  contents: read
+concurrency:
+  group: elms-backend-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  backend:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ENABLE_FCM: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install backend dependencies
+        working-directory: backend
+        run: python -m pip install -r requirements.txt
+      - name: Run deterministic mock-database regression suite
+        working-directory: backend
+        run: python -m pytest -q --tb=short
+      - name: Start checksum-verified disposable MongoDB
+        shell: bash
+        run: |
+          MONGO_ARCHIVE=mongodb-linux-x86_64-ubuntu2404-8.0.40.tgz
+          curl -fL --retry 3 --max-time 300 "https://fastdl.mongodb.org/linux/$MONGO_ARCHIVE" -o "$RUNNER_TEMP/$MONGO_ARCHIVE"
+          echo "edaa3ca6b02ee9f48b980fbd435b463701dc24a881bd071739241d4aadafa9fa  $RUNNER_TEMP/$MONGO_ARCHIVE" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/elms-mongodb" "$RUNNER_TEMP/elms-mongo-data"
+          tar -xzf "$RUNNER_TEMP/$MONGO_ARCHIVE" -C "$RUNNER_TEMP/elms-mongodb" --strip-components=1 "${MONGO_ARCHIVE%.tgz}/bin/mongod"
+          "$RUNNER_TEMP/elms-mongodb/bin/mongod" --version
+          "$RUNNER_TEMP/elms-mongodb/bin/mongod" --bind_ip 127.0.0.1 --port 27019 --dbpath "$RUNNER_TEMP/elms-mongo-data" --logpath "$RUNNER_TEMP/elms-mongo.log" --fork --pidfilepath "$RUNNER_TEMP/elms-mongo.pid"
+      - name: Real MongoDB and authenticated HTTP/WebSocket smoke
+        working-directory: backend
+        env:
+          ELMS_TEST_LOCAL_MONGO_PORT: '27019'
+        run: python -m pytest -q --tb=short tests/test_local_mongo_e2e.py
+      - name: Measure synthetic engine scaling
+        working-directory: backend
+        run: python -m scripts.benchmark_engine --output-dir "$RUNNER_TEMP/benchmark"
+      - name: Stop disposable MongoDB
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/elms-mongo.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/elms-mongo.pid")"
+          fi
