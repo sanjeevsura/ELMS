@@ -24,12 +24,49 @@ def snapshot():
     return ET.fromstring(data)
 
 
+def dismiss_system_permission(tree):
+    """Resolve only Android runtime permission prompts on the disposable AVD.
+
+    Notification denial exercises the offline path, while foreground location
+    permission allows the app to start normally without granting background
+    location or any additional permissions.
+    """
+    nodes = list(tree.iter("node"))
+    permission_nodes = [
+        n for n in nodes
+        if n.get("package", "") in (
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.android.packageinstaller",
+        )
+    ]
+    if not permission_nodes:
+        return False
+    text = " ".join(n.get("text", "") for n in permission_nodes).casefold()
+    if "notification" in text:
+        ids = ("permission_deny_button",)
+    elif "location" in text:
+        ids = ("permission_allow_foreground_only_button", "permission_deny_button")
+    else:
+        return False
+    for suffix in ids:
+        for n in permission_nodes:
+            if n.get("resource-id", "").endswith("/" + suffix):
+                print(f"System permission prompt: selecting {n.get('text')!r}")
+                tap(n)
+                time.sleep(1)
+                return True
+    return False
+
+
 def wait_node(needle, timeout=40, *, exclude_edit=False):
     deadline = time.monotonic() + timeout
     last = None
     while time.monotonic() < deadline:
         try:
             last = snapshot()
+            if dismiss_system_permission(last):
+                continue
             for node in last.iter("node"):
                 label = (node.get("text", "") + " " + node.get("content-desc", "")).strip().casefold()
                 if needle.casefold() in label and (not exclude_edit or node.get("class") != "android.widget.EditText"):
@@ -85,7 +122,7 @@ def main():
         wait_node(title, timeout=45)
         pid = adb("shell", "pidof", package).strip().split()[0]
         (args.output / f"{role}-startup.png").write_bytes(adb("exec-out", "screencap", "-p", binary=True))
-        tap(wait_node(search_label))
+        tap(wait_node(search_label, timeout=60))
         if role == "driver":
             tap(wait_node("I am safely parked"))
         wait_node("Search places" if role == "driver" else "Places & hospitals")
