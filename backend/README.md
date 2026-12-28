@@ -51,3 +51,20 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 cd backend
 python -m pytest -v
 ```
+
+### Authenticated operation (staging safety gate)
+
+The legacy ID-only workflow remains available **only for private local development/demo**. Do not publicly expose a development server.
+
+To stage the authenticated backend, set these environment values through a private deployment configuration (never commit credentials):
+
+- `APP_ENV=production` and `AUTH_REQUIRED=true`. Startup rejects production with authentication disabled, missing/invalid credential digests, or wildcard CORS.
+- `CORS_ORIGINS` must be explicit (comma-separated browser origins) or empty for native-only access.
+- `AUTH_CREDENTIAL_HASHES` is a JSON object with role keys `driver`, `emergency`, and `operator`, each mapping an assigned ID to a unique 64-character SHA-256 digest. Generate an independent cryptographically random device token (at least 32 random bytes), retain its digest server-side, and deliver the token only through a secure provisioning channel. Do not reuse tokens or put plaintext tokens in Git, URLs, or logs.
+- Terminate HTTPS/WSS using a properly configured trusted TLS proxy or TLS-enabled server. Do not use real credentials over plain HTTP/WS. Rotate or revoke credentials through private configuration and restart the server to close existing sessions.
+
+Send an HTTP `Authorization: Bearer <token>` header. Driver tokens can only register/update their own ID and read/acknowledge their own alerts; emergency tokens can only start, update, read or stop their own mission; operator tokens can view fleet proximity/research metrics and control private demo simulation (simulation is disabled in production, including direct mode flags).
+
+For a native WS client, pass the same Authorization header to `/ws/driver/{vehicle_id}` or `/ws/emergency/{emergency_id}`. Browser-compatible clients may send a first `{"type":"AUTH","token":"<token>"}` message within five seconds of upgrade, **before** receiving a connection acknowledgment or any telemetry. The `/ws/live` observer is operator-only. In authenticated mode, mission lifecycle events are scoped to the owning command/operator and affected drivers rather than global driver broadcasts.
+
+Important: this is the first backend staging authentication layer, not a production deployment. The existing Flutter clients still use the legacy development protocol; secure device enrollment/storage and HTTPS/WSS client transport are pending. Secure credentials must be provisioned before enabling this mode for a paired client. Actual Android/device, real MongoDB, real push receipt, and field testing remain pending.

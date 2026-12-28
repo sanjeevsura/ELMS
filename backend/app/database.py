@@ -66,8 +66,8 @@ class DatabaseManager:
             return True
         except Exception as exc:
             self.connected = False
-            self.last_error = str(exc)
-            logger.error("MongoDB connection failed (%s): %s", target_uri, exc)
+            self.last_error = type(exc).__name__
+            logger.error("MongoDB connection failed (%s)", type(exc).__name__)
             return False
 
     async def ensure_indexes(self) -> None:
@@ -115,7 +115,7 @@ class DatabaseManager:
             return True
         except Exception as exc:
             self.connected = False
-            self.last_error = str(exc)
+            self.last_error = type(exc).__name__
             return False
 
     async def disconnect(self) -> None:
@@ -133,9 +133,7 @@ class DatabaseManager:
     def require_db(self) -> AsyncIOMotorDatabase:
         """Return active database or raise RuntimeError if unavailable."""
         if self.db is None or not self.connected:
-            raise RuntimeError(
-                f"MongoDB is unavailable: {self.last_error or 'not connected'}"
-            )
+            raise RuntimeError("MongoDB is unavailable.")
         return self.db
 
 
