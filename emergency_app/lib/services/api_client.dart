@@ -6,7 +6,7 @@ import '../models/elms_models.dart';
 
 class EmergencyApiClient {
   EmergencyApiClient({http.Client? httpClient})
-      : _client = httpClient ?? http.Client();
+    : _client = httpClient ?? http.Client();
 
   final http.Client _client;
   static const Duration _timeout = Duration(seconds: 6);
@@ -96,6 +96,7 @@ class EmergencyApiClient {
     required double longitude,
     required double heading,
     required double speedKmh,
+    required DateTime observedAt,
   }) async {
     final resp = await _client
         .post(
@@ -107,7 +108,7 @@ class EmergencyApiClient {
             'longitude': longitude,
             'heading': heading,
             'speed_kmh': speedKmh,
-            'client_timestamp': DateTime.now().toUtc().toIso8601String(),
+            'client_timestamp': observedAt.toUtc().toIso8601String(),
           }),
         )
         .timeout(_timeout);
@@ -145,7 +146,9 @@ class EmergencyApiClient {
     return _decodeOrThrow(resp);
   }
 
-  Future<Map<String, dynamic>?> fetchMetricsSummary({required String host}) async {
+  Future<Map<String, dynamic>?> fetchMetricsSummary({
+    required String host,
+  }) async {
     try {
       final resp = await _client
           .get(_uri(host, '/api/metrics/summary'))
@@ -160,11 +163,17 @@ class EmergencyApiClient {
   }
 
   Map<String, dynamic> _decodeOrThrow(http.Response resp) {
-    final body = resp.body.isNotEmpty ? jsonDecode(resp.body) : <String, dynamic>{};
+    final body = resp.body.isNotEmpty
+        ? jsonDecode(resp.body)
+        : <String, dynamic>{};
     if (resp.statusCode >= 200 && resp.statusCode < 300) {
-      return body is Map<String, dynamic> ? body : <String, dynamic>{'data': body};
+      return body is Map<String, dynamic>
+          ? body
+          : <String, dynamic>{'data': body};
     }
-    final detail = body is Map<String, dynamic> ? (body['detail'] ?? resp.body) : resp.body;
+    final detail = body is Map<String, dynamic>
+        ? (body['detail'] ?? resp.body)
+        : resp.body;
     throw HttpExceptionWithCode(resp.statusCode, detail.toString());
   }
 }

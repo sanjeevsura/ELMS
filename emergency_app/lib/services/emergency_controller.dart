@@ -14,9 +14,9 @@ class EmergencyController extends ChangeNotifier {
     EmergencyApiClient? apiClient,
     EmergencyWsService? wsService,
     EmergencyLocationService? locationService,
-  })  : _api = apiClient ?? EmergencyApiClient(),
-        _ws = wsService ?? EmergencyWsService(),
-        _location = locationService ?? EmergencyLocationService();
+  }) : _api = apiClient ?? EmergencyApiClient(),
+       _ws = wsService ?? EmergencyWsService(),
+       _location = locationService ?? EmergencyLocationService();
 
   static const String _prefHostKey = 'elms_backend_host';
   static const String _prefMapLayerKey = 'elms_map_layer';
@@ -65,8 +65,9 @@ class EmergencyController extends ChangeNotifier {
   // Extended operational state
   DateTime? _missionStartedAt;
   DateTime? get missionStartedAt => _missionStartedAt;
-  Duration get missionElapsed =>
-      _missionStartedAt == null ? Duration.zero : DateTime.now().difference(_missionStartedAt!);
+  Duration get missionElapsed => _missionStartedAt == null
+      ? Duration.zero
+      : DateTime.now().difference(_missionStartedAt!);
 
   bool _missionEndedRecently = false;
   bool get missionEndedRecently => _missionEndedRecently;
@@ -111,7 +112,7 @@ class EmergencyController extends ChangeNotifier {
     return null;
   }
 
-  MapLayerStyle _mapLayer = MapLayerStyle.tacticalDark;
+  MapLayerStyle _mapLayer = MapLayerStyle.standardOsm;
   MapLayerStyle get mapLayer => _mapLayer;
 
   bool _deckExpanded = true;
@@ -188,7 +189,9 @@ class EmergencyController extends ChangeNotifier {
   Future<void> updateBackendHost(String rawHost) async {
     final normalized = normalizeHost(rawHost);
     if (normalized == null) {
-      throw ArgumentError('Enter a valid host:port (e.g. 10.0.2.2:8000 or 192.168.1.50:8000)');
+      throw ArgumentError(
+        'Enter a valid host:port (e.g. 10.0.2.2:8000 or 192.168.1.50:8000)',
+      );
     }
     _backendHost = normalized;
     final prefs = await SharedPreferences.getInstance();
@@ -200,8 +203,14 @@ class EmergencyController extends ChangeNotifier {
   static String? normalizeHost(String input) {
     var trimmed = input.trim();
     if (trimmed.isEmpty) return null;
-    trimmed = trimmed.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
-    trimmed = trimmed.replaceFirst(RegExp(r'^wss?://', caseSensitive: false), '');
+    trimmed = trimmed.replaceFirst(
+      RegExp(r'^https?://', caseSensitive: false),
+      '',
+    );
+    trimmed = trimmed.replaceFirst(
+      RegExp(r'^wss?://', caseSensitive: false),
+      '',
+    );
     if (trimmed.endsWith('/')) {
       trimmed = trimmed.substring(0, trimmed.length - 1);
     }
@@ -277,7 +286,10 @@ class EmergencyController extends ChangeNotifier {
         speedKmh: speed,
       );
       _startMissionClock();
-      _applyCorridorResponse(resp['corridor'] as Map<String, dynamic>?, active: true);
+      _applyCorridorResponse(
+        resp['corridor'] as Map<String, dynamic>?,
+        active: true,
+      );
     } catch (e) {
       _errorMessage = 'Failed to start mission: $e';
     } finally {
@@ -340,6 +352,7 @@ class EmergencyController extends ChangeNotifier {
                 longitude: pos.longitude,
                 heading: pos.heading,
                 speedKmh: pos.speedKmh,
+                observedAt: pos.observedAt,
               );
             } catch (e) {
               _errorMessage = 'GPS update sync failed: $e';
@@ -393,7 +406,10 @@ class EmergencyController extends ChangeNotifier {
         _simEnabled = true;
         _simPaused = false;
         _startMissionClock();
-        _applyCorridorResponse(resp['corridor'] as Map<String, dynamic>?, active: true);
+        _applyCorridorResponse(
+          resp['corridor'] as Map<String, dynamic>?,
+          active: true,
+        );
         final initialEvals = resp['initial_evaluation'] as List<dynamic>? ?? [];
         if (initialEvals.isNotEmpty) {
           final vehicles = initialEvals
@@ -527,16 +543,25 @@ class EmergencyController extends ChangeNotifier {
   }) {
     if (corridorJson == null) return;
     final smoothed = corridorJson['smoothed_location'] as Map<String, dynamic>?;
-    final lat = (smoothed?['latitude'] as num?)?.toDouble() ?? _corridor.emergencyLocation.latitude;
-    final lon = (smoothed?['longitude'] as num?)?.toDouble() ?? _corridor.emergencyLocation.longitude;
-    final heading = (corridorJson['effective_heading'] as num?)?.toDouble() ?? _corridor.heading;
-    final speedKmh = (corridorJson['speed_kmh'] as num?)?.toDouble() ?? _corridor.speedKmh;
+    final lat =
+        (smoothed?['latitude'] as num?)?.toDouble() ??
+        _corridor.emergencyLocation.latitude;
+    final lon =
+        (smoothed?['longitude'] as num?)?.toDouble() ??
+        _corridor.emergencyLocation.longitude;
+    final heading =
+        (corridorJson['effective_heading'] as num?)?.toDouble() ??
+        _corridor.heading;
+    final speedKmh =
+        (corridorJson['speed_kmh'] as num?)?.toDouble() ?? _corridor.speedKmh;
 
     final rawWps = corridorJson['waypoints'] as List<dynamic>? ?? [];
     final waypoints = rawWps
         .map((e) => WaypointModel.fromJson(e as Map<String, dynamic>))
         .toList();
-    final poly = CorridorState.parsePolygon(corridorJson['corridor_polygon'] as Map<String, dynamic>?);
+    final poly = CorridorState.parsePolygon(
+      corridorJson['corridor_polygon'] as Map<String, dynamic>?,
+    );
 
     _corridor = _corridor.copyWith(
       active: active,

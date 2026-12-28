@@ -17,7 +17,8 @@ class DriverHealthResult {
 }
 
 class DriverApiClient {
-  DriverApiClient({http.Client? httpClient}) : _client = httpClient ?? http.Client();
+  DriverApiClient({http.Client? httpClient})
+    : _client = httpClient ?? http.Client();
 
   final http.Client _client;
   static const Duration _timeout = Duration(seconds: 6);
@@ -68,6 +69,7 @@ class DriverApiClient {
     required double speedKmh,
     required bool locationSharing,
     String? fcmToken,
+    DateTime? observedAt,
   }) async {
     final resp = await _client
         .post(
@@ -81,6 +83,8 @@ class DriverApiClient {
             'heading': heading,
             'speed_kmh': speedKmh,
             'vehicle_type': 'CAR',
+            if (observedAt != null)
+              'client_timestamp': observedAt.toUtc().toIso8601String(),
             'location_sharing': locationSharing,
           }),
         )
@@ -111,6 +115,7 @@ class DriverApiClient {
     required double heading,
     required double speedKmh,
     required bool locationSharing,
+    DateTime? observedAt,
   }) async {
     final resp = await _client
         .post(
@@ -122,7 +127,8 @@ class DriverApiClient {
             'heading': heading,
             'speed_kmh': speedKmh,
             'location_sharing': locationSharing,
-            'client_timestamp': DateTime.now().toUtc().toIso8601String(),
+            if (observedAt != null)
+              'client_timestamp': observedAt.toUtc().toIso8601String(),
           }),
         )
         .timeout(_timeout);
@@ -160,11 +166,17 @@ class DriverApiClient {
   }
 
   Map<String, dynamic> _decodeOrThrow(http.Response resp) {
-    final body = resp.body.isNotEmpty ? jsonDecode(resp.body) : <String, dynamic>{};
+    final body = resp.body.isNotEmpty
+        ? jsonDecode(resp.body)
+        : <String, dynamic>{};
     if (resp.statusCode >= 200 && resp.statusCode < 300) {
-      return body is Map<String, dynamic> ? body : <String, dynamic>{'data': body};
+      return body is Map<String, dynamic>
+          ? body
+          : <String, dynamic>{'data': body};
     }
-    final detail = body is Map<String, dynamic> ? (body['detail'] ?? resp.body) : resp.body;
+    final detail = body is Map<String, dynamic>
+        ? (body['detail'] ?? resp.body)
+        : resp.body;
     throw Exception('HTTP ${resp.statusCode}: $detail');
   }
 }
