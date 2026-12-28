@@ -63,6 +63,7 @@ class AlertService:
             "current_action": action,
             "guidance_status": guidance_status,
             "guidance_valid_until": valid_until,
+            "guidance_emergency_ids": (vehicle.get("guidance_emergency_ids") or [vehicle["guidance_emergency_id"]]) if valid_until and vehicle else [],
             "active_alert": active_alert,
             "history": alerts,
             "count": len(alerts),
