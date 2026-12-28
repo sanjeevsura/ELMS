@@ -41,6 +41,18 @@ def dismiss_system_permission(tree):
         )
     ]
     if not permission_nodes:
+        # A cold Android emulator can display a Pixel Launcher ANR above
+        # the app's first-run permission prompt. Dismiss ONLY this known
+        # host-system dialog; never dismiss an ELMS ANR or crash.
+        launcher_anr = any("pixel launcher isn't responding" in n.get("text", "").casefold() for n in nodes)
+        if launcher_anr:
+            close = next((n for n in nodes if n.get("text", "").casefold() == "close app"
+                          and n.get("package", "") == "android"), None)
+            if close is not None:
+                print("Disposable emulator Pixel Launcher ANR; closing launcher only")
+                tap(close)
+                time.sleep(2)
+                return True
         return False
     text = " ".join(n.get("text", "") for n in permission_nodes).casefold()
     if "notification" in text:
@@ -110,6 +122,10 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     adb("shell", "input", "keyevent", "82")
+    # Stop the idle launcher before foreground launch. It is unrelated to ELMS
+    # but may become unresponsive while a fresh AVD initializes in CI.
+    adb("shell", "am", "force-stop", "com.google.android.apps.nexuslauncher")
+    time.sleep(3)
     for role, title, search_label in [
         ("driver", "ELMS DRIVE", "Search places when parked"),
         ("emergency", "ELMS", "Search places"),
@@ -120,7 +136,7 @@ def main():
         print(adb("install", str(apk), timeout=90))
         adb("logcat", "-c")
         print(adb("shell", "am", "start", "-W", "-n", package + "/.MainActivity"))
-        wait_node(title, timeout=45)
+        wait_node(title, timeout=75)
         pid = adb("shell", "pidof", package).strip().split()[0]
         (args.output / f"{role}-startup.png").write_bytes(adb("exec-out", "screencap", "-p", binary=True))
         tap(wait_node(search_label, timeout=60))
