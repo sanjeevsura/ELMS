@@ -295,7 +295,8 @@ async def test_fcm_token_endpoint_and_high_priority_dispatch_metrics(isolated_db
                 },
             )
             assert reg.status_code == 200
-            assert reg.json()["vehicle"]["fcm_token"] == "initial-token-123"
+            assert "fcm_token" not in reg.json()["vehicle"]
+            assert "device_token" not in reg.json()["vehicle"]
 
             tok_resp = client.post(
                 "/api/vehicles/V102/fcm-token",
@@ -352,3 +353,34 @@ async def test_fcm_token_endpoint_and_high_priority_dispatch_metrics(isolated_db
             assert fcm_stats["mean_ms"] >= 0.0
     finally:
         corridor_service.notifier.fcm_initialized = False
+
+
+@pytest.mark.asyncio
+async def test_vehicle_tokens_are_not_exposed_by_public_response_payloads(isolated_db):
+    """Internal device push credentials are never included in vehicle responses."""
+    with TestClient(app) as client:
+        reg = client.post('/api/vehicles/register', json={
+            'vehicle_id': 'TOKEN_TEST', 'latitude': 12.9716, 'longitude': 77.5946,
+            'fcm_token': 'synthetic-test-token', 'location_sharing': True,
+        })
+        assert reg.status_code == 200
+        assert 'synthetic-test-token' not in reg.text
+        nearby = client.get('/api/vehicles/nearby', params={
+            'latitude': 12.9716, 'longitude': 77.5946, 'radius_m': 500,
+        })
+        assert nearby.status_code == 200
+        assert 'synthetic-test-token' not in nearby.text
+        updated = client.post('/api/vehicles/TOKEN_TEST/location', json={
+            'latitude': 12.9716, 'longitude': 77.5946,
+        })
+        assert updated.status_code == 200
+        assert 'synthetic-test-token' not in updated.text
+        mission = client.post('/api/emergency/start', json={
+            'emergency_id': 'TOKEN_AUDIT', 'latitude': 12.9716, 'longitude': 77.5946,
+        })
+        assert mission.status_code == 200
+        corridor = client.get('/api/emergency/TOKEN_AUDIT/corridor')
+        assert corridor.status_code == 200
+        assert 'synthetic-test-token' not in corridor.text
+        stored = await isolated_db.db.vehicles.find_one({'vehicle_id': 'TOKEN_TEST'})
+        assert stored['fcm_token'] == 'synthetic-test-token'

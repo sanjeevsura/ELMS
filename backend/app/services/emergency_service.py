@@ -13,7 +13,7 @@ from app.models import (
     EmergencyUpdateRequest,
 )
 from app.services.corridor_service import corridor_service
-from app.services.vehicle_service import vehicle_service
+from app.services.vehicle_service import public_vehicle, vehicle_service
 from app.utils.time_utils import utc_iso
 from app.websocket_manager import ws_manager
 
@@ -186,7 +186,7 @@ class EmergencyService:
             "speed_kmh": doc.get("speed_kmh"),
             "predicted_path": doc.get("predicted_path", []),
             "corridor_polygon": doc.get("corridor_polygon"),
-            "nearby_vehicles": nearby,
+            "nearby_vehicles": [public_vehicle(vehicle) for vehicle in nearby],
             "last_calculation_at": doc.get("last_calculation_at"),
         }
 

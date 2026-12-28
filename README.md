@@ -76,7 +76,7 @@ All mathematical calculations occur strictly inside `backend/`. Neither Flutter 
 3. **Path & Corridor:** $D_p = \min(v_{\text{eff}} \cdot 30, d_{\text{dest}})$, 6 geodesic waypoints, 7m metric ENU corridor polygon buffered via Shapely.
 4. **Obstruction Score:**
    $$S_{\text{obs}} = \text{round}(0.35 S_p + 0.45 S_o + 0.20 S_{\text{ETA}}, 2)$$
-   - Opposite-heading vehicles ($\Delta\theta > 135^\circ$) are filtered to $S_{\text{obs}} = 0$, `NO_ALERT`.
+   - Opposite-heading vehicles ($\Delta\theta > 135^\circ$) and vehicles behind the corridor origin (negative longitudinal projection) are filtered to $S_{\text{obs}} = 0$, `NO_ALERT`.
 5. **Minimum-Intervention Hierarchy:**
    - `location_sharing == false` & $d \le 400\text{m}$ $\rightarrow$ `GENERAL_WARNING`
    - $S_{\text{obs}} \ge 35$, $d \le 250\text{m}$, inside 7m corridor ($\text{lateral\_offset} \le 3.5\text{m}$):

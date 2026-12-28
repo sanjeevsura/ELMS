@@ -371,6 +371,15 @@ class CorridorDecisionEngine:
                     f"{OPPOSITE_HEADING_DEG:.0f} deg)."
                 )
 
+            # Vehicles behind the projected path origin are not obstructions ahead.
+            # Clear previous guidance after the emergency vehicle has passed them.
+            elif long_m < 0.0:
+                scores = ComponentScores(proximity_score=0.0, spatial_score=0.0, eta_score=0.0)
+                s_obs = 0.0
+                action = ActionType.NO_ALERT
+                safety_status = SafetyStatus.CLEAR
+                reason = "Vehicle is behind the predicted corridor origin; no forward obstruction advisory."
+
             # Filter 3: Privacy fallback (location sharing disabled within 400m)
             elif not veh.location_sharing and dist_m <= D_GEN:
                 scores, s_obs = self.compute_component_scores(dist_m, abs_lat_m, eta_sec)
