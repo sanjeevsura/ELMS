@@ -68,9 +68,9 @@ jobs:
           flutter pub get --enforce-lockfile
           flutter analyze --no-pub --no-fatal-infos
           flutter test --no-pub
-      - name: Build arm64 release-mode test APK
+      - name: Build universal release-mode test APK
         working-directory: ${{ matrix.app }}
-        run: flutter build apk --release --target-platform android-arm64 --no-pub
+        run: flutter build apk --release --no-pub
       - name: Verify test package and signing
         working-directory: ${{ matrix.app }}
         shell: bash
@@ -83,10 +83,15 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" > "$RUNNER_TEMP/apk-badging.txt"
           grep -q "package: name='com.elms.${{ matrix.app }}'" "$RUNNER_TEMP/apk-badging.txt"
           head -n 8 "$RUNNER_TEMP/apk-badging.txt"
+          unzip -Z1 "$APK" > "$RUNNER_TEMP/apk-files.txt"
+          for ABI in armeabi-v7a arm64-v8a x86_64; do
+            grep -Fx "lib/$ABI/libflutter.so" "$RUNNER_TEMP/apk-files.txt"
+            grep -Fx "lib/$ABI/libapp.so" "$RUNNER_TEMP/apk-files.txt"
+          done
           sha256sum "$APK"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.app }}-arm64-debug-signed-test-apk
+          name: ${{ matrix.app }}-universal-debug-signed-test-apk
           path: ${{ matrix.app }}/build/app/outputs/flutter-apk/app-release.apk
           retention-days: 1
           if-no-files-found: error
