@@ -20,7 +20,7 @@ NO_ALERT = ActionType.NO_ALERT.value
 
 async def active_mission_ids(db: Any, is_simulated: bool) -> set[str]:
     mode = {"is_simulated": True} if is_simulated else {"is_simulated": {"$ne": True}}
-    missions = await db.emergencies.find({"status": "ACTIVE", **mode}, {"emergency_id": 1}).to_list(length=None)
+    missions = await db.emergencies.find({"status": "ACTIVE", "telemetry_paused": {"$ne": True}, **mode}, {"emergency_id": 1}).to_list(length=None)
     return {mission["emergency_id"] for mission in missions}
 
 

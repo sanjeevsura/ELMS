@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -11,14 +12,88 @@ import 'package:emergency_app/models/elms_models.dart';
 import 'package:emergency_app/services/emergency_controller.dart';
 import 'package:emergency_app/services/api_client.dart';
 import 'package:emergency_app/services/ws_service.dart';
+import 'package:emergency_app/services/location_service.dart';
 
 class FakeEmergencyWsService extends EmergencyWsService {
+  final testEvents = StreamController<Map<String, dynamic>>.broadcast();
+  final testStatus = StreamController<WsConnectionStatus>.broadcast();
+  @override
+  Stream<Map<String, dynamic>> get events => testEvents.stream;
+  @override
+  Stream<WsConnectionStatus> get statusStream => testStatus.stream;
+  @override
+  void dispose() {
+    testEvents.close();
+    testStatus.close();
+    super.dispose();
+  }
+
   @override
   void connect(String host, {String vehicleId = 'AMB001'}) {}
 
   @override
   void disconnect() {}
 }
+
+class FakeEmergencyLocation extends EmergencyLocationService {
+  void Function(DeviceLocationResult)? onFix;
+  DeviceLocationResult sample() => DeviceLocationResult(
+    latitude: 12.0,
+    longitude: 77.0,
+    speedKmh: 35,
+    heading: 90,
+    accuracyM: 3,
+    observedAt: DateTime.now().toUtc(),
+  );
+  @override
+  Future<DeviceLocationResult?> getCurrentPosition() async => sample();
+  @override
+  Future<GpsStatusSnapshot> checkStatus() async => const GpsStatusSnapshot(
+    serviceEnabled: true,
+    permissionLabel: 'GRANTED',
+    available: true,
+  );
+  @override
+  Future<void> startTracking({
+    required void Function(DeviceLocationResult) onPosition,
+    required void Function(String) onError,
+  }) async {
+    onFix = onPosition;
+  }
+
+  @override
+  Future<void> stopTracking() async {}
+}
+
+Map<String, dynamic> liveSnapshot(DateTime stamp, {int validSeconds = 4}) => {
+  'status': 'ACTIVE',
+  'telemetry_status': 'FRESH',
+  'mission_updated_at': stamp.toIso8601String(),
+  'mission_started_at': stamp.toIso8601String(),
+  'location_observed_at': stamp.toIso8601String(),
+  'corridor_valid_until': stamp
+      .add(Duration(seconds: validSeconds))
+      .toIso8601String(),
+  'corridor': {
+    'smoothed_location': {'latitude': 12.0, 'longitude': 77.0},
+    'effective_heading': 90,
+    'speed_kmh': 35,
+    'waypoints': [
+      {'latitude': 12.0, 'longitude': 77.001, 'distance_m': 100},
+    ],
+    'corridor_polygon': {
+      'type': 'Polygon',
+      'coordinates': [
+        [
+          [77, 12],
+          [77.001, 12.001],
+          [77, 12],
+        ],
+      ],
+    },
+  },
+  'summary': {'nearby_count': 1, 'obstructing_count': 1, 'instructed_count': 1},
+};
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -136,6 +211,208 @@ void main() {
       expect(controller.corridor.emergencyId, 'AMB001');
 
       controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'Command corridor expiry and pause hide geometry; fresh explicit resume restores it',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final ws = FakeEmergencyWsService();
+      final gps = FakeEmergencyLocation();
+      var starts = 0;
+      var pauses = 0;
+      var resumes = 0;
+      var stops = 0;
+      String? resumeGeneration;
+      final stamp = DateTime.now().toUtc();
+      final api = EmergencyApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/health')
+            return http.Response(
+              '{"authentication_required":true,"database":{"connected":true}}',
+              200,
+            );
+          if (req.url.path.endsWith('/corridor'))
+            return http.Response('{}', 404);
+          if (req.url.path.endsWith('/start')) {
+            starts++;
+            return http.Response(
+              jsonEncode(liveSnapshot(stamp, validSeconds: 2)),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/pause')) {
+            pauses++;
+            return http.Response(
+              jsonEncode({
+                'status': 'ACTIVE',
+                'telemetry_status': 'PAUSED',
+                'pause_generation': 'pause-test-generation',
+                'mission_updated_at': stamp
+                    .add(const Duration(milliseconds: 10))
+                    .toIso8601String(),
+              }),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/update')) {
+            resumes++;
+            resumeGeneration = jsonDecode(req.body)['resume_generation'];
+            return http.Response(
+              jsonEncode(
+                liveSnapshot(
+                  stamp.add(const Duration(milliseconds: 20)),
+                  validSeconds: 10,
+                ),
+              ),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/stop')) {
+            stops++;
+            return http.Response(
+              jsonEncode({
+                'status': 'STOPPED',
+                'stopped_at': stamp
+                    .add(const Duration(milliseconds: 30))
+                    .toIso8601String(),
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 400);
+        }),
+      );
+      final ctrl = EmergencyController(
+        apiClient: api,
+        wsService: ws,
+        locationService: gps,
+      );
+      await ctrl.initialize();
+      await ctrl.updateBackendHost(
+        'https://elms.example.org',
+        token: 'synthetic-only-token-01234567890123456789012345',
+      );
+      ws.testStatus.add(WsConnectionStatus.connected);
+      for (var i = 0; i < 20 && !ctrl.missionStatusKnown; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(ctrl.missionStatusKnown, isTrue);
+      await ctrl.toggleRealGps(true);
+      await ctrl.startMission();
+      expect(starts, 1);
+      expect(ctrl.corridorFresh, isTrue);
+      expect(ctrl.corridor.polygonPoints, isNotEmpty);
+      await tester.pump(const Duration(seconds: 3));
+      expect(ctrl.corridor.active, isTrue);
+      expect(ctrl.missionPhase, MissionPhase.stale);
+      expect(ctrl.corridor.polygonPoints, isEmpty);
+      await ctrl.toggleRealGps(false);
+      expect(pauses, 1);
+      expect(ctrl.corridor.active, isTrue);
+      expect(ctrl.missionPhase, MissionPhase.paused);
+      expect(ctrl.corridor.polygonPoints, isEmpty);
+      ws.testEvents.add({
+        'event': 'CORRIDOR_UPDATE',
+        'emergency_id': 'AMB001',
+        'payload': liveSnapshot(stamp, validSeconds: 10),
+      });
+      await tester.pump(const Duration(milliseconds: 10));
+      expect(ctrl.missionPhase, MissionPhase.paused);
+      expect(ctrl.corridor.polygonPoints, isEmpty);
+      await ctrl.toggleRealGps(true);
+      gps.onFix!(gps.sample());
+      for (var i = 0; i < 20 && !ctrl.corridorFresh; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(resumes, 1);
+      expect(resumeGeneration, 'pause-test-generation');
+      expect(ctrl.corridorFresh, isTrue);
+      expect(ctrl.corridor.polygonPoints, isNotEmpty);
+      await ctrl.stopMission();
+      expect(stops, 1);
+      expect(ctrl.corridor.active, isFalse);
+      ws.testEvents.add({
+        'event': 'CORRIDOR_UPDATE',
+        'emergency_id': 'AMB001',
+        'payload': liveSnapshot(
+          stamp.add(const Duration(milliseconds: 20)),
+          validSeconds: 10,
+        ),
+      });
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(
+        ctrl.corridor.active,
+        isFalse,
+      ); // delayed packet cannot resurrect stop
+      ctrl.dispose();
+    },
+  );
+
+  testWidgets(
+    'Secure re-pair restores active stale mission, never starts another one automatically',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'elms_backend_host': 'https://elms.example.org',
+      });
+      final ws = FakeEmergencyWsService();
+      var requests = 0;
+      final stamp = DateTime.now().toUtc();
+      final api = EmergencyApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/health')
+            return http.Response(
+              '{"authentication_required":true,"database":{"connected":true}}',
+              200,
+            );
+          if (req.url.path.endsWith('/corridor')) {
+            requests++;
+            return http.Response(
+              jsonEncode({
+                'status': 'ACTIVE',
+                'telemetry_status': 'STALE',
+                'mission_updated_at': stamp.toIso8601String(),
+                'location_observed_at': stamp
+                    .subtract(const Duration(seconds: 30))
+                    .toIso8601String(),
+                'location': {
+                  'type': 'Point',
+                  'coordinates': [77, 12],
+                },
+                'predicted_path': [],
+                'corridor_polygon': null,
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 400);
+        }),
+      );
+      final ctrl = EmergencyController(
+        apiClient: api,
+        wsService: ws,
+        locationService: FakeEmergencyLocation(),
+      );
+      await ctrl.initialize();
+      expect(ctrl.missionStatusKnown, isFalse);
+      expect(ctrl.missionPhase, MissionPhase.checking);
+      await ctrl.updateBackendHost(
+        'https://elms.example.org',
+        token: 'synthetic-only-token-01234567890123456789012345',
+      );
+      ws.testStatus.add(WsConnectionStatus.connected);
+      for (var i = 0; i < 20 && !ctrl.missionStatusKnown; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(requests, 1);
+      expect(ctrl.corridor.active, isTrue);
+      expect(ctrl.missionPhase, MissionPhase.stale);
+      expect(ctrl.corridor.polygonPoints, isEmpty);
+      expect(ctrl.corridorFresh, isFalse);
+      await ctrl.startMission();
+      expect(requests, 1);
+      ctrl.dispose();
     },
   );
 }

@@ -30,6 +30,8 @@ enum MissionPhase {
   ready('READY'),
   active('MISSION ACTIVE'),
   paused('MISSION PAUSED'),
+  stale('GUIDANCE STALE'),
+  checking('CHECK MISSION'),
   ended('MISSION ENDED');
 
   const MissionPhase(this.label);

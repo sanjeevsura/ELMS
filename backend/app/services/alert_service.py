@@ -49,6 +49,8 @@ class AlertService:
             deadline = parse_utc(vehicle.get("guidance_valid_until"))
             if not mission or mission.get("status") != "ACTIVE":
                 guidance_status = "INACTIVE"
+            elif mission.get("telemetry_paused"):
+                guidance_status = "INACTIVE"
             elif deadline is None or deadline <= utc_now():
                 guidance_status = "STALE"
             else:

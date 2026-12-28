@@ -21,6 +21,19 @@ class DriverDashboardScreen extends StatefulWidget {
 
 class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   final MapController _mapController = MapController();
+  bool _mapUnavailable = false;
+  bool _mapErrorScheduled = false;
+  int _mapRetry = 0;
+
+  void _mapTileFailed() {
+    if (!mounted || _mapUnavailable || _mapErrorScheduled) return;
+    _mapErrorScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _mapErrorScheduled = false;
+      if (mounted && !_mapUnavailable) setState(() => _mapUnavailable = true);
+    });
+  }
+
   late final TextEditingController _vehicleIdController;
 
   @override
@@ -244,81 +257,152 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   }
 
   Widget _buildMap(DriverGuidanceState state) {
-    return FlutterMap(
-      mapController: _mapController,
-      options: MapOptions(
-        initialCenter: state.driverLocation,
-        initialZoom: 16.0,
-      ),
+    return Stack(
       children: [
-        TileLayer(
-          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-          userAgentPackageName: 'com.elms.driver',
-        ),
-        if (state.corridorPolygon.length >= 3)
-          PolygonLayer(
-            polygons: [
-              Polygon(
-                points: state.corridorPolygon,
-                color: DriverHudColors.crimson.withValues(alpha: 0.24),
-                borderColor: DriverHudColors.crimson.withValues(alpha: 0.85),
-                borderStrokeWidth: 2.0,
-              ),
-            ],
+        FlutterMap(
+          mapController: _mapController,
+          options: MapOptions(
+            initialCenter: state.driverLocation,
+            initialZoom: 16.0,
           ),
-        if (state.predictedPath.isNotEmpty && state.emergencyLocation != null)
-          PolylineLayer(
-            polylines: [
-              Polyline(
-                points: [state.emergencyLocation!, ...state.predictedPath],
-                color: DriverHudColors.amber.withValues(alpha: 0.85),
-                strokeWidth: 2.5,
-              ),
-            ],
-          ),
-        MarkerLayer(
-          markers: [
-            if (state.emergencyLocation != null)
-              Marker(
-                point: state.emergencyLocation!,
-                width: 34,
-                height: 34,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: DriverHudColors.crimson,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 2),
+          children: [
+            TileLayer(
+              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+              userAgentPackageName: 'com.elms.driver',
+              key: ValueKey(_mapRetry),
+              errorTileCallback: (_, _, _) => _mapTileFailed(),
+            ),
+            if (state.corridorPolygon.length >= 3)
+              PolygonLayer(
+                polygons: [
+                  Polygon(
+                    points: state.corridorPolygon,
+                    color: DriverHudColors.crimson.withValues(alpha: 0.24),
+                    borderColor: DriverHudColors.crimson.withValues(
+                      alpha: 0.85,
+                    ),
+                    borderStrokeWidth: 2.0,
                   ),
-                  child: const Icon(
-                    Icons.local_hospital,
-                    color: Colors.white,
-                    size: 17,
+                ],
+              ),
+            if (state.predictedPath.isNotEmpty &&
+                state.emergencyLocation != null)
+              PolylineLayer(
+                polylines: [
+                  Polyline(
+                    points: [state.emergencyLocation!, ...state.predictedPath],
+                    color: DriverHudColors.amber.withValues(alpha: 0.85),
+                    strokeWidth: 2.5,
                   ),
-                ),
+                ],
               ),
-            Marker(
-              point: state.driverLocation,
-              width: 32,
-              height: 32,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: DriverHudColors.indigo,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 2),
-                ),
-                child: const Icon(
-                  Icons.navigation,
-                  color: Colors.white,
-                  size: 16,
-                ),
-              ),
+            MarkerLayer(
+              markers: [
+                if (state.emergencyLocation != null)
+                  Marker(
+                    point: state.emergencyLocation!,
+                    width: 34,
+                    height: 34,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: DriverHudColors.crimson,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white, width: 2),
+                      ),
+                      child: const Icon(
+                        Icons.local_hospital,
+                        color: Colors.white,
+                        size: 17,
+                      ),
+                    ),
+                  ),
+                if (widget.controller.hasKnownLocation)
+                  Marker(
+                    point: state.driverLocation,
+                    width: 32,
+                    height: 32,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: DriverHudColors.indigo,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white, width: 2),
+                      ),
+                      child: const Icon(
+                        Icons.navigation,
+                        color: Colors.white,
+                        size: 16,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const RichAttributionWidget(
+              showFlutterMapAttribution: false,
+              attributions: [
+                TextSourceAttribution('OpenStreetMap contributors'),
+              ],
             ),
           ],
         ),
-        const RichAttributionWidget(
-          showFlutterMapAttribution: false,
-          attributions: [TextSourceAttribution('OpenStreetMap contributors')],
-        ),
+        if (_mapUnavailable)
+          Positioned.fill(
+            child: ColoredBox(
+              color: DriverHudColors.background,
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.map_outlined,
+                        color: DriverHudColors.amber,
+                        size: 25,
+                      ),
+                      const Text(
+                        'MAP UNAVAILABLE',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          color: DriverHudColors.amber,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const Text(
+                        'Road map could not load. Follow actual road conditions; guidance status remains below.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: DriverHudColors.textSecondary,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => setState(() {
+                          _mapRetry++;
+                          _mapUnavailable = false;
+                        }),
+                        child: const Text('Retry map when safe'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (!_mapUnavailable && !widget.controller.hasKnownLocation)
+          const Positioned(
+            top: 8,
+            left: 8,
+            right: 8,
+            child: Text(
+              'Waiting for device location',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 11,
+                color: DriverHudColors.amber,
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -329,8 +413,8 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     DriverGuidanceState state,
   ) {
     final actionColor = switch (state.assignedAction) {
-      'NO_ALERT' => DriverHudColors.emerald,
-      'STAY_IN_LANE' => DriverHudColors.amber,
+      'NO_ALERT' => DriverHudColors.slate,
+      'STAY_IN_LANE' || 'GENERAL_WARNING' => DriverHudColors.amber,
       _ => DriverHudColors.crimson,
     };
 
@@ -350,7 +434,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                 child: _MetricCard(
                   title: 'SPEED',
                   child: Text(
-                    '${state.speedKmh.toStringAsFixed(0)} km/h',
+                    ctrl.hasKnownLocation
+                        ? '${state.speedKmh.toStringAsFixed(0)} km/h'
+                        : '— km/h',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -365,10 +451,24 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               Expanded(
                 child: _MetricCard(
                   title: 'OBSTRUCTION',
-                  child: ObstructionGauge(
-                    score: state.obstructionScore,
-                    safetyStatus: state.safetyStatus,
-                  ),
+                  child:
+                      !state.isActionable ||
+                          state.safetyStatus == 'MULTIPLE_EMERGENCIES'
+                      ? Text(
+                          state.safetyStatus == 'MULTIPLE_EMERGENCIES'
+                              ? 'MULTIPLE\nMISSIONS'
+                              : '—',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: DriverHudColors.textSecondary,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12,
+                          ),
+                        )
+                      : ObstructionGauge(
+                          score: state.obstructionScore,
+                          safetyStatus: state.safetyStatus,
+                        ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -388,7 +488,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                       ),
                     ),
                     child: Text(
-                      state.assignedAction.replaceAll('_', ' '),
+                      state.assignedAction == 'NO_ALERT'
+                          ? 'NO ADVISORY'
+                          : state.assignedAction.replaceAll('_', ' '),
                       maxLines: 2,
                       textAlign: TextAlign.center,
                       overflow: TextOverflow.ellipsis,

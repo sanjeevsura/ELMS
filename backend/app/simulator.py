@@ -268,7 +268,8 @@ class SimulationController:
                 for v in self._vehicles
             ],
             "initial_evaluation": initial_tick.get("evaluations", []),
-            "corridor": start_res.get("corridor"),
+            "corridor": initial_tick.get("corridor", start_res.get("corridor")),
+            **{k: initial_tick.get(k) for k in ("telemetry_status", "corridor_valid_until", "location_observed_at", "mission_updated_at", "mission_started_at", "pause_generation")},
         }
 
     async def step_once(self) -> Dict[str, Any]:

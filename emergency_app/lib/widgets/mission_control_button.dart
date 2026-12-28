@@ -27,10 +27,13 @@ class MissionControlButton extends StatelessWidget {
         ),
         title: const Text(
           'Stop Emergency Mission?',
-          style: TextStyle(color: HudColors.textPrimary, fontWeight: FontWeight.w800),
+          style: TextStyle(
+            color: HudColors.textPrimary,
+            fontWeight: FontWeight.w800,
+          ),
         ),
         content: const Text(
-          'This will deactivate the 7 m emergency corridor and clear active driver advisories.',
+          'This ends this mission’s guidance. Other emergency missions may continue.',
           style: TextStyle(color: HudColors.textSecondary, fontSize: 13),
         ),
         actions: [
@@ -44,7 +47,10 @@ class MissionControlButton extends StatelessWidget {
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('STOP MISSION', style: TextStyle(fontWeight: FontWeight.w800)),
+            child: const Text(
+              'STOP MISSION',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
           ),
         ],
       ),
@@ -64,7 +70,9 @@ class MissionControlButton extends StatelessWidget {
         child: ElevatedButton.icon(
           key: ValueKey(active),
           style: ElevatedButton.styleFrom(
-            backgroundColor: active ? HudColors.crimsonContainer : HudColors.crimson,
+            backgroundColor: active
+                ? HudColors.crimsonContainer
+                : HudColors.crimson,
             foregroundColor: active ? HudColors.crimson : Colors.white,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
@@ -89,9 +97,17 @@ class MissionControlButton extends StatelessWidget {
               ? const SizedBox(
                   width: 18,
                   height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
                 )
-              : Icon(active ? Icons.stop_circle_outlined : Icons.emergency_share_rounded, size: 19),
+              : Icon(
+                  active
+                      ? Icons.stop_circle_outlined
+                      : Icons.emergency_share_rounded,
+                  size: 19,
+                ),
           label: Text(
             active ? 'STOP MISSION' : 'START EMERGENCY MISSION',
             maxLines: 1,

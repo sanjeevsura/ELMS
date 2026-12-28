@@ -25,6 +25,8 @@ from app.notification_service import NotificationService
 from app.services.vehicle_service import vehicle_service
 from app.services.guidance_service import active_mission_ids, publish_vehicle_guidance
 from app.services.mission_lock import mission_state_lock
+from app.services.mission_freshness import mission_telemetry
+from app.security import auth_enabled
 from app.utils.time_utils import accepted_telemetry_time, elapsed_ms, guidance_expiry, parse_utc, utc_iso, utc_now
 from app.websocket_manager import ws_manager
 
@@ -62,6 +64,8 @@ class CorridorService:
         req_received_perf = time.perf_counter()
         received_at = utc_now()
         req_received_iso = utc_iso(received_at)
+        if auth_enabled() and not req.is_simulated and not req.client_timestamp:
+            raise ValueError("Secure mission update requires a fresh GPS observation timestamp.")
         observed_at = utc_iso(accepted_telemetry_time(req.client_timestamp, received_at))
 
         emergency_doc = await db.emergencies.find_one({"emergency_id": emergency_id})
@@ -71,6 +75,14 @@ class CorridorService:
             raise ValueError(f"Emergency '{emergency_id}' is not ACTIVE.")
         if bool(emergency_doc.get("is_simulated", False)) != req.is_simulated:
             raise ValueError("Emergency update does not match the mission operating mode.")
+
+        if emergency_doc.get("telemetry_paused"):
+            if not req.resume_generation or req.resume_generation != emergency_doc.get("pause_generation"):
+                raise ValueError("Mission telemetry paused. Explicit resume with the current pause generation is required.")
+            if not req.client_timestamp:
+                raise ValueError("Resume requires a new GPS observation.")
+        elif req.resume_generation is not None:
+            raise ValueError("Mission pause generation is not current.")
 
         previous_observation = parse_utc(emergency_doc.get("location_observed_at"))
         if req.client_timestamp and previous_observation:
@@ -166,6 +178,8 @@ class CorridorService:
             "updated_at": calc_completed_iso,
             "last_calculation_at": calc_completed_iso,
             "location_observed_at": observed_at,
+            "telemetry_paused": False,
+            "pause_generation": None,
         }
         if destination is not None:
             update_emg["destination"] = {
@@ -174,6 +188,8 @@ class CorridorService:
             }
 
         await db.emergencies.update_one({"emergency_id": emergency_id}, {"$set": update_emg})
+        telemetry_doc = {**emergency_doc, **update_emg}
+
 
         # Deduplicate alerts and route targeted instructions
         ws_dispatch_start = time.perf_counter()
@@ -246,6 +262,7 @@ class CorridorService:
             engine_completed_at=calc_completed_iso,
             payload={
                 "status": EmergencyStatus.ACTIVE.value,
+                **mission_telemetry(telemetry_doc),
                 "corridor": corridor.model_dump(),
                 "vehicles": [e.model_dump() for e in evaluations],
                 "summary": {
@@ -287,6 +304,7 @@ class CorridorService:
 
         return {
             "emergency_id": emergency_id,
+            **mission_telemetry(telemetry_doc),
             "corridor": corridor.model_dump(),
             "evaluations": [e.model_dump() for e in evaluations],
             "dispatched_alerts": dispatched_alerts,

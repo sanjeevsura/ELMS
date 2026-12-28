@@ -154,6 +154,7 @@ class EmergencyStopRequest(BaseModel):
 
 
 class EmergencyUpdateRequest(BaseModel):
+    resume_generation: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     latitude: float = Field(..., ge=-90.0, le=90.0)
     longitude: float = Field(..., ge=-180.0, le=180.0)
     speed_kmh: float = Field(default=0.0, ge=0.0)

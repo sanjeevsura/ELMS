@@ -70,14 +70,14 @@ async def test_role_and_vehicle_scope_prevents_impersonation_and_private_reads(i
         assert client.get("/api/sim/status", headers=headers("driver", "V_A")).status_code == 403
         assert client.get("/api/sim/status", headers=headers("operator", "OPS")).status_code == 200
 
-        mission = {"emergency_id": "AMB_A", **POSITION}
+        mission = {"emergency_id": "AMB_A", **POSITION, "client_timestamp": utc_iso()}
         assert client.post("/api/emergency/start", json=mission, headers=headers("driver", "V_A")).status_code == 403
         assert client.post("/api/emergency/start", json=mission, headers=headers("emergency", "AMB_B")).status_code == 403
         assert client.post("/api/emergency/start", json={**mission, "vehicle_id": "AMB_B"}, headers=headers("emergency", "AMB_A")).status_code == 403
         assert client.post("/api/emergency/start", json=mission, headers=headers("emergency", "AMB_A")).status_code == 200
         assert client.get("/api/emergency/AMB_A/corridor", headers=headers("emergency", "AMB_B")).status_code == 403
         assert client.get("/api/emergency/AMB_A/corridor", headers=headers("emergency", "AMB_A")).status_code == 200
-        assert client.post("/api/emergency/AMB_A/update", json=POSITION, headers=headers("emergency", "AMB_B")).status_code == 403
+        assert client.post("/api/emergency/AMB_A/update", json={**POSITION,"client_timestamp":utc_iso()}, headers=headers("emergency", "AMB_B")).status_code == 403
         assert client.post("/api/emergency/stop", json={"emergency_id": "AMB_A"}, headers=headers("emergency", "AMB_B")).status_code == 403
         assert client.post("/api/emergency/stop", json={"emergency_id": "AMB_A"}, headers=headers("emergency", "AMB_A")).status_code == 200
         health = client.get("/health").json()
@@ -109,7 +109,7 @@ async def test_websocket_requires_matching_credential_and_does_not_broadcast_unr
             target.send_json({"type": "AUTH", "token": TOKENS["driver"]["V_A"]})
             assert target.receive_json()["event"] == "CONNECTION_ACK"
             assert other.receive_json()["event"] == "CONNECTION_ACK"
-            assert client.post("/api/emergency/start", json={"emergency_id": "AMB_A", **POSITION}, headers=headers("emergency", "AMB_A")).status_code == 200
+            assert client.post("/api/emergency/start", json={"emergency_id": "AMB_A", **POSITION, "client_timestamp":utc_iso()}, headers=headers("emergency", "AMB_A")).status_code == 200
             event = target.receive_json()
             assert event["event"] == "TARGETED_ALERT"
             assert event["vehicle_id"] == "V_A"
@@ -152,7 +152,7 @@ async def test_production_blocks_simulation_routes_and_mode_flags(isolated_db, s
         assert client.post("/api/sim/scenario", headers=headers("operator", "OPS")).status_code == 403
         assert client.post("/api/vehicles/register", json={"vehicle_id": "V_A", "is_simulated": True, **POSITION}, headers=headers("driver", "V_A")).status_code == 403
         assert client.post("/api/emergency/start", json={"emergency_id": "AMB_A", "is_simulated": True, **POSITION}, headers=headers("emergency", "AMB_A")).status_code == 403
-        assert client.post("/api/emergency/start", json={"emergency_id": "AMB_A", **POSITION}, headers=headers("emergency", "AMB_A")).status_code == 200
+        assert client.post("/api/emergency/start", json={"emergency_id": "AMB_A", **POSITION, "client_timestamp":utc_iso()}, headers=headers("emergency", "AMB_A")).status_code == 200
 
 @pytest.mark.asyncio
 async def test_opt_in_revocation_removes_location_and_push_and_blocks_delayed_requests(isolated_db, secure_settings):
@@ -170,7 +170,7 @@ async def test_opt_in_revocation_removes_location_and_push_and_blocks_delayed_re
 
         body = {**join_data("V_A", **pos), "fcm_token": "test-push"}
         assert client.post("/api/vehicles/register", json=body, headers=auth).status_code == 200
-        mission = {"emergency_id":"AMB_A", **POSITION}
+        mission = {"emergency_id":"AMB_A", **POSITION, "client_timestamp":utc_iso()}
         assert client.post("/api/emergency/start", json=mission, headers=headers("emergency","AMB_A")).status_code == 200
         assert client.get("/api/alerts/V_A", headers=auth).json()["guidance_status"] == "ACTIVE"
         assert client.post("/api/vehicles/V_A/leave", json={"participation_id": SESSION}, headers=headers("driver","V_B")).status_code == 403
@@ -186,7 +186,7 @@ async def test_opt_in_revocation_removes_location_and_push_and_blocks_delayed_re
         assert client.post("/api/vehicles/V_A/location", json={**pos,"participation_id":SESSION,"client_timestamp":utc_iso()}, headers=auth).status_code == 409
         assert client.post("/api/vehicles/V_A/fcm-token", json={"fcm_token":"late","participation_id":SESSION}, headers=auth).status_code == 409
         assert client.post("/api/vehicles/register", json={**body,"client_timestamp":utc_iso()}, headers=auth).status_code == 400
-        assert client.post("/api/emergency/AMB_A/update", json=POSITION, headers=headers("emergency","AMB_A")).status_code == 200
+        assert client.post("/api/emergency/AMB_A/update", json={**POSITION,"client_timestamp":utc_iso()}, headers=headers("emergency","AMB_A")).status_code == 200
         assert client.get("/api/alerts/V_A", headers=auth).json()["count"] == 1
 
         # A fresh, explicit generation can join again. A late old stop cannot revoke it.
@@ -225,7 +225,7 @@ async def test_secure_push_is_session_scoped_data_only_and_stops_after_revoke(is
         assert client.post("/api/vehicles/register", json={**join_data("V_A", latitude=lat, longitude=lon, heading=90, speed_kmh=30), "fcm_token":"synthetic-only"}, headers=auth).status_code == 200
         with client.websocket_connect("/ws/driver/V_A", headers=auth) as ws:
             assert ws.receive_json()["event"] == "CONNECTION_ACK"
-            assert client.post("/api/emergency/start", json={"emergency_id":"AMB_A",**POSITION}, headers=headers("emergency","AMB_A")).status_code == 200
+            assert client.post("/api/emergency/start", json={"emergency_id":"AMB_A",**POSITION,"client_timestamp":utc_iso()}, headers=headers("emergency","AMB_A")).status_code == 200
             assert ws.receive_json()["payload"]["participation_id"] == SESSION
             assert len(sent) == 1
             assert sent[0].data["participation_id"] == SESSION
@@ -237,7 +237,7 @@ async def test_secure_push_is_session_scoped_data_only_and_stops_after_revoke(is
             revoked = ws.receive_json()
             assert revoked["event"] == "PARTICIPATION_ENDED"
             assert revoked["payload"]["participation_id"] == SESSION
-            assert client.post("/api/emergency/AMB_A/update",json=POSITION,headers=headers("emergency","AMB_A")).status_code == 200
+            assert client.post("/api/emergency/AMB_A/update",json={**POSITION,"client_timestamp":utc_iso()},headers=headers("emergency","AMB_A")).status_code == 200
             ws.send_json({"type":"PING"})
             assert ws.receive_json()["event"] == "PONG"
             assert len(sent) == 1
@@ -257,3 +257,64 @@ async def test_emergency_older_gps_cannot_overwrite_newer_fix(isolated_db, secur
         stored = await isolated_db.db.emergencies.find_one({"emergency_id":"AMB_A"})
         assert stored["location_observed_at"] == fix
         assert stored["raw_location"]["coordinates"] == [POSITION["longitude"],POSITION["latitude"]]
+
+@pytest.mark.asyncio
+async def test_pause_invalidates_guidance_and_requires_explicit_current_resume(isolated_db, secure_settings):
+    from datetime import timedelta
+    from app.utils.time_utils import utc_now
+
+    auth = headers("emergency","AMB_A")
+    with TestClient(app) as client:
+        lat, lon = destination_point(12.9716,77.5946,90,120)
+        assert client.post("/api/vehicles/register",json=join_data("V_A",latitude=lat,longitude=lon,heading=90,speed_kmh=30),headers=headers("driver","V_A")).status_code == 200
+        assert client.post("/api/emergency/start",json={"emergency_id":"AMB_A",**POSITION},headers=auth).status_code == 409
+        fix = utc_iso(utc_now()-timedelta(seconds=1))
+        assert client.post("/api/emergency/start",json={"emergency_id":"AMB_A",**POSITION,"client_timestamp":fix},headers=auth).status_code == 200
+        assert client.post("/api/emergency/AMB_A/update",json=POSITION,headers=auth).status_code == 400
+        assert client.get("/api/alerts/V_A",headers=headers("driver","V_A")).json()["guidance_status"] == "ACTIVE"
+        # Command view expires independently of mission lifecycle.
+        await isolated_db.db.emergencies.update_one({"emergency_id":"AMB_A"},{"$set":{"location_observed_at":utc_iso(utc_now()-timedelta(seconds=30))}})
+        stale = client.get("/api/emergency/AMB_A/corridor",headers=auth).json()
+        assert stale["status"] == "ACTIVE"
+        assert stale["telemetry_status"] == "STALE"
+        assert stale["corridor_valid_until"] is None
+        assert stale["predicted_path"] == [] and stale["corridor_polygon"] is None and stale["nearby_vehicles"] == []
+        assert client.post("/api/emergency/AMB_A/pause",headers=headers("emergency","AMB_B")).status_code == 403
+        with client.websocket_connect("/ws/driver/V_A", headers=headers("driver","V_A")) as ws:
+            assert ws.receive_json()["event"] == "CONNECTION_ACK"
+            paused = client.post("/api/emergency/AMB_A/pause",headers=auth)
+            assert paused.status_code == 200
+            data = paused.json()
+            assert data["status"] == "ACTIVE" and data["telemetry_status"] == "PAUSED"
+            generation = data["pause_generation"]
+            assert ws.receive_json()["event"] == "MISSION_PAUSED"
+            assert client.post("/api/emergency/AMB_A/pause",headers=auth).json()["pause_generation"] == generation
+            assert await isolated_db.db.guidance_decisions.count_documents({"emergency_id":"AMB_A"}) == 0
+            alert = client.get("/api/alerts/V_A",headers=headers("driver","V_A")).json()
+            assert alert["active_alert"] is None and alert["current_action"] == "NO_ALERT"
+            assert client.post("/api/emergency/AMB_A/update",json={**POSITION,"client_timestamp":utc_iso()},headers=auth).status_code == 400
+            assert client.post("/api/emergency/AMB_A/update",json={**POSITION,"client_timestamp":utc_iso(),"resume_generation":"a"*32},headers=auth).status_code == 400
+            resumed = client.post("/api/emergency/AMB_A/update",json={**POSITION,"client_timestamp":utc_iso(),"resume_generation":generation},headers=auth)
+            assert resumed.status_code == 200
+            assert resumed.json()["telemetry_status"] == "FRESH"
+            assert resumed.json()["corridor_valid_until"] is not None
+            assert ws.receive_json()["event"] == "TARGETED_ALERT"
+            assert client.post("/api/emergency/AMB_A/update",json={**POSITION,"client_timestamp":utc_iso(),"resume_generation":generation},headers=auth).status_code == 400
+            assert client.post("/api/emergency/stop",json={"emergency_id":"AMB_A"},headers=auth).status_code == 200
+            assert ws.receive_json()["event"] == "MISSION_STOPPED"
+
+
+@pytest.mark.asyncio
+async def test_pausing_one_mission_preserves_other_fresh_decision(isolated_db, secure_settings):
+    with TestClient(app) as client:
+        lat, lon = destination_point(12.9716,77.5946,90,120)
+        assert client.post("/api/vehicles/register",json=join_data("V_A",latitude=lat,longitude=lon,heading=90,speed_kmh=30),headers=headers("driver","V_A")).status_code == 200
+        for mid in ("AMB_A","AMB_B"):
+            assert client.post("/api/emergency/start",json={"emergency_id":mid,**POSITION,"client_timestamp":utc_iso()},headers=headers("emergency",mid)).status_code == 200
+        a = client.get("/api/alerts/V_A",headers=headers("driver","V_A")).json()
+        assert a["current_action"] == "GENERAL_WARNING" and len(a["guidance_emergency_ids"]) == 2
+        assert client.post("/api/emergency/AMB_A/pause",headers=headers("emergency","AMB_A")).status_code == 200
+        remaining = client.get("/api/alerts/V_A",headers=headers("driver","V_A")).json()
+        assert remaining["guidance_status"] == "ACTIVE"
+        assert remaining["guidance_emergency_ids"] == ["AMB_B"]
+        assert await isolated_db.db.guidance_decisions.count_documents({"emergency_id":"AMB_A"}) == 0
