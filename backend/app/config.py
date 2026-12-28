@@ -3,6 +3,7 @@
 from functools import lru_cache
 from typing import List
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -64,6 +65,8 @@ class Settings(BaseSettings):
 
     GPS_EMA_ALPHA: float = 0.35
     GPS_MAX_JUMP_SPEED_KMH: float = 300.0
+    GPS_MAX_TELEMETRY_AGE_SEC: float = Field(default=15.0, gt=0)
+    GPS_MAX_FUTURE_SKEW_SEC: float = Field(default=5.0, ge=0)
     SIMULATION_INTERVAL: float = 1.0
     SIMULATION_SEED: int = 42
 

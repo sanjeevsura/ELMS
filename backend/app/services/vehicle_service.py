@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
+from app.config import get_settings
 from app.database import db_manager
 from app.engine import engine
 from app.models import ActionType, VehicleLocationUpdateRequest, VehicleRegisterRequest
 from app.utils.geo_utils import haversine_distance_m
-from app.utils.time_utils import utc_iso
+from app.utils.time_utils import accepted_telemetry_time, utc_iso, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +29,9 @@ class VehicleService:
 
     async def register_vehicle(self, req: VehicleRegisterRequest) -> Dict[str, Any]:
         db = db_manager.require_db()
-        now = utc_iso()
+        received_at = utc_now()
+        now = utc_iso(received_at)
+        observed_at = utc_iso(accepted_telemetry_time(req.client_timestamp, received_at))
         existing = await db.vehicles.find_one({"vehicle_id": req.vehicle_id})
         if existing and bool(existing.get("is_simulated", False)) != req.is_simulated:
             raise ValueError("Vehicle ID belongs to a different operating mode. Use an isolated simulation database.")
@@ -50,6 +54,7 @@ class VehicleService:
             "last_dispatched_action": ActionType.NO_ALERT.value,
             "is_simulated": req.is_simulated,
             "last_seen": now,
+            "location_observed_at": observed_at,
             "updated_at": now,
         }
 
@@ -75,7 +80,9 @@ class VehicleService:
         bypass_jump_check: bool = False,
     ) -> Dict[str, Any]:
         db = db_manager.require_db()
-        now = utc_iso()
+        received_at = utc_now()
+        now = utc_iso(received_at)
+        observed_at = utc_iso(accepted_telemetry_time(req.client_timestamp, received_at))
 
         existing = await db.vehicles.find_one({"vehicle_id": vehicle_id})
         if not existing:
@@ -97,6 +104,7 @@ class VehicleService:
             "speed_kmh": float(req.speed_kmh),
             "is_simulated": req.is_simulated,
             "last_seen": now,
+            "location_observed_at": observed_at,
             "updated_at": now,
         }
         if req.location_sharing is not None:
@@ -140,9 +148,18 @@ class VehicleService:
         db = db_manager.require_db()
 
         docs: List[Dict[str, Any]] = []
-        mode_filter: Dict[str, Any] = {}
+        cutoff = utc_iso(utc_now() - timedelta(seconds=get_settings().GPS_MAX_TELEMETRY_AGE_SEC))
+        # last_seen is GPS receipt time (not token refresh or mission-state writes).
+        # Legacy records without observation time remain eligible only if received recently.
+        mode_filter: Dict[str, Any] = {
+            "last_seen": {"$gte": cutoff},
+            "$or": [
+                {"location_observed_at": {"$gte": cutoff}},
+                {"location_observed_at": {"$exists": False}},
+            ],
+        }
         if is_simulated is not None:
-            mode_filter = {"is_simulated": True} if is_simulated else {"is_simulated": {"$ne": True}}
+            mode_filter["is_simulated"] = True if is_simulated else {"$ne": True}
         try:
             cursor = db.vehicles.find(
                 {

@@ -24,7 +24,7 @@ from app.models import (
 )
 from app.notification_service import NotificationService
 from app.services.vehicle_service import vehicle_service
-from app.utils.time_utils import elapsed_ms, utc_iso
+from app.utils.time_utils import accepted_telemetry_time, elapsed_ms, utc_iso, utc_now
 from app.websocket_manager import ws_manager
 
 logger = logging.getLogger(__name__)
@@ -46,7 +46,9 @@ class CorridorService:
     ) -> Dict[str, Any]:
         db = db_manager.require_db()
         req_received_perf = time.perf_counter()
-        req_received_iso = utc_iso()
+        received_at = utc_now()
+        req_received_iso = utc_iso(received_at)
+        observed_at = utc_iso(accepted_telemetry_time(req.client_timestamp, received_at))
 
         emergency_doc = await db.emergencies.find_one({"emergency_id": emergency_id})
         if not emergency_doc:
@@ -131,6 +133,7 @@ class CorridorService:
             "corridor_polygon": corridor.corridor_polygon.model_dump(),
             "updated_at": calc_completed_iso,
             "last_calculation_at": calc_completed_iso,
+            "location_observed_at": observed_at,
         }
         if destination is not None:
             update_emg["destination"] = {

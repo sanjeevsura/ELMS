@@ -76,6 +76,7 @@ class EmergencyService:
             "is_simulated": req.is_simulated,
             "updated_at": now,
             "last_calculation_at": now,
+            "location_observed_at": now,
         }
 
         if existing:

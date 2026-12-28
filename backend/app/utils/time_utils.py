@@ -18,6 +18,28 @@ def utc_iso(dt: datetime | None = None) -> str:
     return target.isoformat().replace("+00:00", "Z")
 
 
+def accepted_telemetry_time(client_timestamp: str | None, received_at: datetime) -> datetime:
+    """Validate optional client time; legacy clients use receipt time, never a future observation."""
+    from app.config import get_settings
+
+    if client_timestamp is None:
+        return received_at
+    try:
+        observed = datetime.fromisoformat(client_timestamp.replace("Z", "+00:00"))
+        if observed.tzinfo is None:
+            raise ValueError("Missing timezone")
+        observed = observed.astimezone(timezone.utc)
+    except (ValueError, OverflowError) as exc:
+        raise ValueError("client_timestamp must be a timezone-aware ISO-8601 timestamp.") from exc
+    age = (received_at - observed).total_seconds()
+    settings = get_settings()
+    if age > settings.GPS_MAX_TELEMETRY_AGE_SEC:
+        raise ValueError("GPS telemetry is too old; acquire a fresh location.")
+    if age < -settings.GPS_MAX_FUTURE_SKEW_SEC:
+        raise ValueError("GPS telemetry timestamp is too far in the future; check device clock.")
+    return min(observed, received_at)
+
+
 def elapsed_ms(start_perf: float, end_perf: float) -> float:
     """Compute elapsed milliseconds from two perf_counter values."""
     return round(max(0.0, (end_perf - start_perf) * 1000.0), 3)
