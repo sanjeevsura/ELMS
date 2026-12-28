@@ -206,17 +206,20 @@ class NotificationService:
             "reason": str(inner.get("reason") or ""),
         }
 
+        session = inner.get("participation_id")
+        if session:
+            data_fields["participation_id"] = str(session)
         msg = messaging.Message(
             token=device_token,
             data=data_fields,
-            notification=messaging.Notification(
+            notification=None if session else messaging.Notification(
                 title="ELMS: Multiple emergency vehicles" if multiple else f"ELMS {emergency_id}: {action.replace('_', ' ')}",
                 body="Check surroundings and keep clear only when safe." if multiple else _action_human_text(action, distance_m, eta_s),
             ),
             android=messaging.AndroidConfig(
                 priority="high",
                 ttl=timedelta(seconds=ttl_seconds),
-                notification=messaging.AndroidNotification(
+                notification=None if session else messaging.AndroidNotification(
                     channel_id=self.CRITICAL_CHANNEL_ID,
                     priority="max",
                     default_sound=True,

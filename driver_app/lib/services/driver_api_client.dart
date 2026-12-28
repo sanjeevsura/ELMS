@@ -121,6 +121,7 @@ class DriverApiClient {
     required bool locationSharing,
     String? fcmToken,
     DateTime? observedAt,
+    String? participationId,
   }) async {
     final resp = await _post(
       _uri(host, '/api/vehicles/register'),
@@ -136,6 +137,10 @@ class DriverApiClient {
         if (observedAt != null)
           'client_timestamp': observedAt.toUtc().toIso8601String(),
         'location_sharing': locationSharing,
+        if (participationId != null) ...{
+          'participation_consent': true,
+          'participation_id': participationId,
+        },
       }),
     ).timeout(_timeout);
     return _decodeOrThrow(resp);
@@ -145,11 +150,15 @@ class DriverApiClient {
     required String host,
     required String vehicleId,
     required String fcmToken,
+    String? participationId,
   }) async {
     final resp = await _post(
       _uri(host, '/api/vehicles/$vehicleId/fcm-token'),
       headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'fcm_token': fcmToken}),
+      body: jsonEncode({
+        'fcm_token': fcmToken,
+        if (participationId != null) 'participation_id': participationId,
+      }),
     ).timeout(_timeout);
     return _decodeOrThrow(resp);
   }
@@ -163,6 +172,7 @@ class DriverApiClient {
     required double speedKmh,
     required bool locationSharing,
     DateTime? observedAt,
+    String? participationId,
   }) async {
     final resp = await _post(
       _uri(host, '/api/vehicles/$vehicleId/location'),
@@ -173,9 +183,23 @@ class DriverApiClient {
         'heading': heading,
         'speed_kmh': speedKmh,
         'location_sharing': locationSharing,
+        if (participationId != null) 'participation_id': participationId,
         if (observedAt != null)
           'client_timestamp': observedAt.toUtc().toIso8601String(),
       }),
+    ).timeout(_timeout);
+    return _decodeOrThrow(resp);
+  }
+
+  Future<Map<String, dynamic>> leaveParticipation({
+    required String host,
+    required String vehicleId,
+    required String participationId,
+  }) async {
+    final resp = await _post(
+      _uri(host, '/api/vehicles/$vehicleId/leave'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'participation_id': participationId}),
     ).timeout(_timeout);
     return _decodeOrThrow(resp);
   }
@@ -219,8 +243,19 @@ class DriverApiClient {
     final detail = switch (resp.statusCode) {
       401 => 'Access token rejected. Re-pair in Settings.',
       403 => 'Not authorized for this vehicle or operation.',
+      409 => 'Participation ended or changed. Join again.',
       _ => 'Request failed.',
     };
-    throw Exception('HTTP ${resp.statusCode}: $detail');
+    throw DriverApiException(resp.statusCode, detail);
   }
+}
+
+class DriverApiException implements Exception {
+  const DriverApiException(this.statusCode, this.message);
+  final int statusCode;
+  final String message;
+  bool get sessionRejected =>
+      statusCode == 401 || statusCode == 403 || statusCode == 409;
+  @override
+  String toString() => 'HTTP $statusCode: $message';
 }

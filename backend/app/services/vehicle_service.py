@@ -12,7 +12,9 @@ from app.engine import engine
 from app.models import ActionType, VehicleLocationUpdateRequest, VehicleRegisterRequest
 from app.utils.geo_utils import haversine_distance_m
 from app.services.mission_lock import mission_state_lock
-from app.utils.time_utils import accepted_telemetry_time, utc_iso, utc_now
+from app.utils.time_utils import accepted_telemetry_time, parse_utc, utc_iso, utc_now
+from app.services.participation import check_session, requires_consent
+from app.websocket_manager import ws_manager
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +23,7 @@ def public_vehicle(document: Dict[str, Any]) -> Dict[str, Any]:
     """Create a client-facing vehicle record without private push delivery tokens."""
     return {
         key: value for key, value in document.items()
-        if key not in {"_id", "device_token", "fcm_token"}
+        if key not in {"_id", "device_token", "fcm_token", "participation_id", "revoked_participation_ids"}
     }
 
 
@@ -36,13 +38,28 @@ class VehicleService:
         db = db_manager.require_db()
         received_at = utc_now()
         now = utc_iso(received_at)
+        if req.participation_consent is False or (requires_consent(req.is_simulated) and (
+            req.participation_consent is not True or not req.participation_id or not req.client_timestamp
+        )):
+            raise ValueError("Explicit participation consent, session ID and fresh GPS fix required.")
         observed_at = utc_iso(accepted_telemetry_time(req.client_timestamp, received_at))
         existing = await db.vehicles.find_one({"vehicle_id": req.vehicle_id})
         if existing and bool(existing.get("is_simulated", False)) != req.is_simulated:
             raise ValueError("Vehicle ID belongs to a different operating mode. Use an isolated simulation database.")
+        if existing and req.participation_id and req.participation_id in existing.get("revoked_participation_ids", []):
+            raise ValueError("This participation session was revoked. Explicitly join again.")
+        if existing and req.client_timestamp:
+            previous = parse_utc(existing.get("location_observed_at"))
+            if previous and parse_utc(observed_at) <= previous:
+                raise ValueError("GPS observation is not newer than the stored fix.")
+        # Limited-sharing participation is not an opt-out: use only an
+        # approximate area fix. Never persist the supplied precise coordinates.
+        raw_lat, raw_lon = req.latitude, req.longitude
+        if not req.location_sharing and requires_consent(req.is_simulated):
+            raw_lat, raw_lon = round(raw_lat, 3), round(raw_lon, 3)
         engine.gps_filter.reset(req.vehicle_id)
         s_lat, s_lon = engine.gps_filter.update(
-            req.vehicle_id, req.latitude, req.longitude, bypass_jump_check=True
+            req.vehicle_id, raw_lat, raw_lon, bypass_jump_check=True
         )
 
         token = req.fcm_token or req.device_token
@@ -51,11 +68,13 @@ class VehicleService:
             "device_token": token,
             "fcm_token": token,
             "location": {"type": "Point", "coordinates": [s_lon, s_lat]},
-            "raw_location": {"type": "Point", "coordinates": [req.longitude, req.latitude]},
+            "raw_location": {"type": "Point", "coordinates": [raw_lon, raw_lat]},
             "heading": float(req.heading % 360.0),
             "speed_kmh": float(req.speed_kmh),
             "vehicle_type": req.vehicle_type,
             "location_sharing": req.location_sharing,
+            "participation_active": True,
+            "participation_id": req.participation_id,
             "last_dispatched_action": ActionType.NO_ALERT.value,
             "guidance_emergency_id": None,
             "guidance_emergency_ids": [],
@@ -89,6 +108,11 @@ class VehicleService:
         req: VehicleLocationUpdateRequest,
         bypass_jump_check: bool = False,
     ) -> Dict[str, Any]:
+        async with mission_state_lock():
+            return await self._update_location(vehicle_id, req, bypass_jump_check)
+
+    async def _update_location(self, vehicle_id: str, req: VehicleLocationUpdateRequest,
+                               bypass_jump_check: bool) -> Dict[str, Any]:
         db = db_manager.require_db()
         received_at = utc_now()
         now = utc_iso(received_at)
@@ -100,16 +124,28 @@ class VehicleService:
         if bool(existing.get("is_simulated", False)) != req.is_simulated:
             raise ValueError("Vehicle update does not match the registered operating mode.")
 
+        check_session(existing, req.participation_id)
+        if requires_consent(req.is_simulated) and not req.client_timestamp:
+            raise ValueError("Fresh GPS observation timestamp required.")
+        previous = parse_utc(existing.get("location_observed_at"))
+        if req.client_timestamp and previous and parse_utc(observed_at) <= previous:
+            raise ValueError("GPS observation is not newer than the stored fix.")
+        sharing = existing.get("location_sharing", True) if req.location_sharing is None else req.location_sharing
+        if requires_consent(req.is_simulated) and sharing != existing.get("location_sharing", True):
+            raise ValueError("Change the sharing scope by ending participation and explicitly joining again.")
+        raw_lat, raw_lon = req.latitude, req.longitude
+        if not sharing and requires_consent(req.is_simulated):
+            raw_lat, raw_lon = round(raw_lat, 3), round(raw_lon, 3)
         s_lat, s_lon = engine.gps_filter.update(
             vehicle_id,
-            req.latitude,
-            req.longitude,
+            raw_lat,
+            raw_lon,
             bypass_jump_check=bypass_jump_check or req.is_simulated,
         )
 
         update_fields: Dict[str, Any] = {
             "location": {"type": "Point", "coordinates": [s_lon, s_lat]},
-            "raw_location": {"type": "Point", "coordinates": [req.longitude, req.latitude]},
+            "raw_location": {"type": "Point", "coordinates": [raw_lon, raw_lat]},
             "heading": float(req.heading % 360.0),
             "speed_kmh": float(req.speed_kmh),
             "is_simulated": req.is_simulated,
@@ -124,14 +160,19 @@ class VehicleService:
         updated = await db.vehicles.find_one({"vehicle_id": vehicle_id}, {"_id": 0})
         return updated or update_fields
 
-    async def update_fcm_token(self, vehicle_id: str, fcm_token: str) -> Dict[str, Any]:
-        """Store or refresh the FCM registration token for an existing vehicle."""
+    async def update_fcm_token(self, vehicle_id: str, fcm_token: str, participation_id: str | None = None) -> Dict[str, Any]:
+        """Store or refresh an active participant's delivery token."""
+        async with mission_state_lock():
+            return await self._update_fcm_token(vehicle_id, fcm_token, participation_id)
+
+    async def _update_fcm_token(self, vehicle_id: str, fcm_token: str, participation_id: str | None) -> Dict[str, Any]:
         db = db_manager.require_db()
         now = utc_iso()
         existing = await db.vehicles.find_one({"vehicle_id": vehicle_id})
         if not existing:
             raise KeyError(f"Vehicle '{vehicle_id}' is not registered.")
 
+        check_session(existing, participation_id)
         await db.vehicles.update_one(
             {"vehicle_id": vehicle_id},
             {
@@ -145,6 +186,48 @@ class VehicleService:
         )
         updated = await db.vehicles.find_one({"vehicle_id": vehicle_id}, {"_id": 0})
         return updated or {"vehicle_id": vehicle_id, "fcm_token": fcm_token, "updated_at": now}
+
+    async def leave(self, vehicle_id: str, participation_id: str | None) -> Dict[str, Any]:
+        """Revoke one participation generation without accepting a position.
+
+        A tombstone also rejects delayed registrations for a generation which
+        was revoked before its registration request arrived.
+        """
+        if requires_consent() and not participation_id:
+            raise ValueError("Participation session ID required.")
+        async with mission_state_lock():
+            db = db_manager.require_db()
+            now = utc_iso()
+            existing = await db.vehicles.find_one({"vehicle_id": vehicle_id})
+            if existing and bool(existing.get("is_simulated")) and requires_consent():
+                raise ValueError("Live participation cannot change a simulated vehicle.")
+            if participation_id:
+                await db.vehicles.update_one(
+                    {"vehicle_id": vehicle_id},
+                    {"$addToSet": {"revoked_participation_ids": participation_id},
+                     "$setOnInsert": {"vehicle_id": vehicle_id, "is_simulated": False,
+                                      "participation_active": False, "created_at": now}},
+                    upsert=True,
+                )
+            if existing and (not participation_id or existing.get("participation_id") == participation_id):
+                await db.vehicles.update_one({"vehicle_id": vehicle_id}, {
+                    "$set": {
+                        "participation_active": False, "location_sharing": False,
+                        "participation_id": None, "guidance_emergency_id": None,
+                        "guidance_emergency_ids": [], "guidance_valid_until": None,
+                        "guidance_alert_id": None, "last_dispatched_action": ActionType.NO_ALERT.value,
+                        "updated_at": now, "participation_ended_at": now,
+                    },
+                    "$unset": {"fcm_token": "", "device_token": "", "location": "", "raw_location": "",
+                               "heading": "", "speed_kmh": "", "last_seen": "", "location_observed_at": ""},
+                })
+                await db.guidance_decisions.delete_many({"vehicle_id": vehicle_id})
+                engine.gps_filter.reset(vehicle_id)
+                await ws_manager.send_to_driver(vehicle_id, ws_manager.build_event(
+                    event="PARTICIPATION_ENDED", vehicle_id=vehicle_id,
+                    payload={"participation_id": participation_id, "status": "OPTED_OUT"},
+                ))
+            return {"status": "revoked", "vehicle_id": vehicle_id}
 
     async def get_nearby_vehicles(
         self,
@@ -168,6 +251,12 @@ class VehicleService:
                 {"location_observed_at": {"$exists": False}},
             ],
         }
+        mode_filter["participation_active"] = {"$ne": False}
+        if requires_consent():
+            mode_filter["$and"] = [{"$or": [
+                {"is_simulated": True},
+                {"participation_active": True, "participation_id": {"$type": "string"}},
+            ]}]
         if is_simulated is not None:
             mode_filter["is_simulated"] = True if is_simulated else {"$ne": True}
         try:

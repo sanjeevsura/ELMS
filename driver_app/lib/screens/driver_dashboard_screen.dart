@@ -83,6 +83,17 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                     ),
                   ),
                 ),
+                if (ctrl.secureMode && !state.registered && !ctrl.leavePending)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    child: Text(
+                      'Share live GPS only if you choose. Enable GPS, then join to get nearby emergency advisories.',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: DriverHudColors.textSecondary,
+                      ),
+                    ),
+                  ),
                 if (ctrl.errorMessage != null) _buildErrorBar(ctrl),
                 Expanded(child: _buildMap(state)),
                 Padding(
@@ -216,14 +227,17 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               ),
             ),
           ),
-          InkWell(
-            onTap: ctrl.clearError,
-            child: const Icon(
-              Icons.close,
-              size: 16,
-              color: DriverHudColors.textSecondary,
+          if (ctrl.leavePending)
+            TextButton(onPressed: ctrl.retryOptOut, child: const Text('RETRY'))
+          else
+            InkWell(
+              onTap: ctrl.clearError,
+              child: const Icon(
+                Icons.close,
+                size: 16,
+                color: DriverHudColors.textSecondary,
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -434,12 +448,17 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                       borderRadius: BorderRadius.circular(8),
                     ),
                   ),
-                  onPressed: ctrl.busy
+                  onPressed: ctrl.busy || (ctrl.secureMode && state.registered)
                       ? null
                       : () => ctrl.connectVehicle(_vehicleIdController.text),
-                  child: const Text(
-                    'CONNECT',
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                  child: Text(
+                    ctrl.secureMode
+                        ? (state.registered ? 'JOINED' : 'JOIN')
+                        : 'CONNECT',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
               ),
@@ -483,7 +502,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: _DriverSwitchTile(
-                  label: 'Share Location',
+                  label: ctrl.secureMode
+                      ? 'Share GPS · Opt in'
+                      : 'Share Location',
                   value: state.locationSharing,
                   onChanged: ctrl.toggleShareLocation,
                 ),

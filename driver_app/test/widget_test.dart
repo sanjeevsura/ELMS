@@ -11,6 +11,7 @@ import 'package:driver_app/main.dart';
 import 'package:driver_app/models/driver_models.dart';
 import 'package:driver_app/services/audio_haptic_service.dart';
 import 'package:driver_app/services/driver_controller.dart';
+import 'package:driver_app/services/driver_location_service.dart';
 import 'package:driver_app/services/driver_ws_service.dart';
 import 'package:driver_app/services/driver_api_client.dart';
 import 'package:driver_app/services/push_notification_service.dart';
@@ -55,6 +56,35 @@ class FakeAudioHapticService extends AudioHapticService {
 
   @override
   Future<void> dispose() async {}
+}
+
+class FakeLocation extends DriverLocationService {
+  void Function(DriverLocationSample)? callback;
+  void Function(String)? error;
+  bool stopped = false;
+  @override
+  Future<DriverLocationSample?> getCurrentPosition() async =>
+      DriverLocationSample(
+        latitude: 12.001,
+        longitude: 77.001,
+        heading: 90,
+        speedKmh: 30,
+        observedAt: DateTime.now().toUtc(),
+      );
+  @override
+  Future<void> startTracking({
+    required void Function(DriverLocationSample) onPosition,
+    required void Function(String) onError,
+  }) async {
+    callback = onPosition;
+    error = onError;
+    stopped = false;
+  }
+
+  @override
+  Future<void> stopTracking() async {
+    stopped = true;
+  }
 }
 
 void main() {
@@ -386,4 +416,321 @@ void main() {
     expect(restored.secureReady, isFalse);
     restored.dispose();
   });
+
+  testWidgets(
+    'Secure driver opts in, then stops immediately; offline revoke remains retryable',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final ws = FakeDriverWsService();
+      final location = FakeLocation();
+      final audio = FakeAudioHapticService();
+      String? session;
+      var registers = 0;
+      var updates = 0;
+      var leaves = 0;
+      var leaveOffline = true;
+      var rejectLocation = false;
+      final locationSessions = <String?>[];
+      final leaveSessions = <String?>[];
+      final api = DriverApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/health')
+            return http.Response(
+              '{"authentication_required":true,"database":{"connected":true}}',
+              200,
+            );
+          if (req.url.path.endsWith('/register')) {
+            registers++;
+            final data = jsonDecode(req.body);
+            expect(data['participation_consent'], isTrue);
+            expect(data['client_timestamp'], isNotNull);
+            session = data['participation_id'] as String;
+            return http.Response(
+              jsonEncode({'participation_id': session}),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/leave')) {
+            leaves++;
+            final data = jsonDecode(req.body);
+            leaveSessions.add(data['participation_id'] as String?);
+            if (leaveOffline) return http.Response('{}', 503);
+            return http.Response('{"status":"revoked"}', 200);
+          }
+          if (req.url.path.endsWith('/location')) {
+            updates++;
+            locationSessions.add(
+              jsonDecode(req.body)['participation_id'] as String?,
+            );
+            if (rejectLocation) return http.Response('{}', 409);
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+      final ctrl = DriverController(
+        apiClient: api,
+        wsService: ws,
+        locationService: location,
+        audioHapticService: audio,
+        pushService: WebSocketPushNotificationService(),
+      );
+      await ctrl.initialize();
+      await ctrl.updateBackendHost(
+        'https://elms.example.org',
+        token: 'synthetic-token-01234567890123456789012345',
+        vehicleId: 'V123',
+      );
+      ws.testStatus.add(DriverWsStatus.connected);
+      await tester.pumpAndSettle();
+      expect(ctrl.state.locationSharing, isFalse);
+      expect(ctrl.state.guidanceStatus, 'OPTED_OUT');
+      await ctrl.toggleLiveGps(true);
+      await ctrl.connectVehicle('V123');
+      expect(registers, 0); // enabling device GPS alone is not consent
+      await ctrl.toggleShareLocation(true);
+      await ctrl.connectVehicle('V123');
+      expect(registers, 1);
+      expect(ctrl.state.registered, isTrue);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(participationPreferenceKey), session);
+      final now = DateTime.now().toUtc();
+      final advisory = {
+        'event': 'TARGETED_ALERT',
+        'vehicle_id': 'V123',
+        'emergency_id': 'AMB001',
+        'timestamp': now.toIso8601String(),
+        'payload': {
+          'participation_id': session,
+          'action': 'GENERAL_WARNING',
+          'alert_id': 'A1',
+          'action_changed': true,
+          'guidance_valid_until': now
+              .add(const Duration(seconds: 5))
+              .toIso8601String(),
+        },
+      };
+      ws.testEvents.add(advisory);
+      await tester.pumpAndSettle();
+      expect(ctrl.state.isActionable, isTrue);
+      expect(audio.triggerCount, 1);
+      await ctrl.toggleShareLocation(false);
+      expect(ctrl.state.registered, isFalse);
+      expect(ctrl.state.locationSharing, isFalse);
+      expect(ctrl.state.guidanceStatus, 'OPTED_OUT');
+      expect(ctrl.leavePending, isTrue);
+      expect(location.stopped, isTrue);
+      expect(prefs.getString(participationPreferenceKey), isNull);
+      expect(prefs.getString('elms_pending_leave_id'), session);
+      location.callback!(
+        DriverLocationSample(
+          latitude: 12.002,
+          longitude: 77.002,
+          speedKmh: 35,
+          heading: 90,
+          observedAt: now.add(const Duration(seconds: 1)),
+        ),
+      );
+      ws.testEvents.add({
+        ...advisory,
+        'timestamp': now
+            .add(const Duration(milliseconds: 10))
+            .toIso8601String(),
+      });
+      await tester.pumpAndSettle();
+      expect(updates, 0);
+      expect(audio.triggerCount, 1);
+      expect(ctrl.state.isActionable, isFalse);
+      expect(leaves, 1);
+      leaveOffline = false;
+      await ctrl.retryOptOut();
+      expect(leaves, 2);
+      expect(ctrl.leavePending, isFalse);
+      expect(prefs.getString('elms_pending_leave_id'), isNull);
+      // A superseded session reported by the server also closes local participation.
+      await ctrl.toggleShareLocation(true);
+      await ctrl.toggleLiveGps(true);
+      await ctrl.connectVehicle('V123');
+      expect(registers, 2);
+      rejectLocation = true;
+      location.callback!(
+        DriverLocationSample(
+          latitude: 12.003,
+          longitude: 77.003,
+          speedKmh: 35,
+          heading: 90,
+          observedAt: DateTime.now().toUtc().add(
+            const Duration(milliseconds: 10),
+          ),
+        ),
+      );
+      for (
+        var i = 0;
+        i < 20 && (ctrl.state.registered || ctrl.leavePending);
+        i++
+      ) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(updates, 1);
+      expect(locationSessions, [session]);
+      expect(leaveSessions.last, session);
+      expect(
+        ctrl.state.registered,
+        isFalse,
+        reason:
+            "error=${ctrl.errorMessage}, pending=${ctrl.leavePending}, status=${ctrl.state.guidanceStatus}",
+      );
+      expect(ctrl.state.guidanceStatus, 'OPTED_OUT');
+      expect(leaves, 3);
+      ctrl.dispose();
+    },
+  );
+
+  test('Background data-only push needs current secure consent, exact ID and generation', () async {
+    SharedPreferences.setMockInitialValues({
+      'elms_driver_backend_host': 'https://elms.example.org',
+      'elms_driver_vehicle_id': 'V123',
+      participationPreferenceKey: 'current-session',
+    });
+    final data = {'vehicle_id': 'V123', 'participation_id': 'current-session'};
+    expect(await canPresentPush(data), isTrue);
+    expect(await canPresentPush({'vehicle_id': 'V123'}), isFalse);
+    expect(await canPresentPush({...data, 'vehicle_id': 'V456'}), isFalse);
+    expect(
+      await canPresentPush({...data, 'participation_id': 'old-session'}),
+      isFalse,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('elms_pending_leave_id', 'current-session');
+    expect(await canPresentPush(data), isFalse);
+    await prefs.remove(participationPreferenceKey);
+    await prefs.remove('elms_pending_leave_id');
+    expect(await canPresentPush(data), isFalse);
+  });
+
+  testWidgets(
+    'A process restart retries the previous revocation after secure re-pair',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'elms_driver_backend_host': 'https://elms.example.org',
+        'elms_driver_vehicle_id': 'V123',
+        participationPreferenceKey: 'aabbccddeeff00112233445566778899',
+      });
+      final ws = FakeDriverWsService();
+      var confirmations = 0;
+      String? confirmedPath;
+      String? confirmedSession;
+      final api = DriverApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/health')
+            return http.Response(
+              '{"authentication_required":true,"database":{"connected":true}}',
+              200,
+            );
+          confirmedPath = req.url.path;
+          confirmedSession =
+              jsonDecode(req.body)['participation_id'] as String?;
+          confirmations++;
+          return http.Response('{"status":"revoked"}', 200);
+        }),
+      );
+      final ctrl = DriverController(
+        apiClient: api,
+        wsService: ws,
+        audioHapticService: FakeAudioHapticService(),
+        pushService: WebSocketPushNotificationService(),
+      );
+      await ctrl.initialize();
+      expect(ctrl.state.registered, isFalse);
+      expect(ctrl.leavePending, isTrue);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(participationPreferenceKey), isNull);
+      await ctrl.updateBackendHost(
+        'https://elms.example.org',
+        token: 'synthetic-test-01234567890123456789012345',
+      );
+      ws.testStatus.add(DriverWsStatus.connected);
+      for (var i = 0; i < 20 && ctrl.leavePending; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(confirmedPath, '/api/vehicles/V123/leave');
+      expect(confirmedSession, 'aabbccddeeff00112233445566778899');
+      expect(
+        confirmations,
+        1,
+        reason:
+            "error=${ctrl.errorMessage}, paired=${ctrl.paired}, secureReady=${ctrl.secureReady}, pending=${ctrl.leavePending}",
+      );
+      expect(ctrl.leavePending, isFalse);
+      expect(ctrl.state.locationSharing, isFalse);
+      expect(ctrl.state.registered, isFalse);
+      expect(prefs.getString('elms_pending_leave_id'), isNull);
+      ctrl.dispose();
+    },
+  );
+
+  testWidgets(
+    'Opt out while registration is in flight never enables the late response',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final ws = FakeDriverWsService();
+      final location = FakeLocation();
+      final registerResponse = Completer<http.Response>();
+      String? session;
+      int leaveCount = 0;
+      final api = DriverApiClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/health')
+            return http.Response(
+              '{"authentication_required":true,"database":{"connected":true}}',
+              200,
+            );
+          if (req.url.path.endsWith('/register')) {
+            session = jsonDecode(req.body)['participation_id'] as String;
+            return registerResponse.future;
+          }
+          if (req.url.path.endsWith('/leave')) {
+            expect(jsonDecode(req.body)['participation_id'], session);
+            leaveCount++;
+            return http.Response('{"status":"revoked"}', 200);
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+      final ctrl = DriverController(
+        apiClient: api,
+        wsService: ws,
+        locationService: location,
+        audioHapticService: FakeAudioHapticService(),
+        pushService: WebSocketPushNotificationService(),
+      );
+      await ctrl.initialize();
+      await ctrl.updateBackendHost(
+        'https://elms.example.org',
+        token: 'synthetic-test-01234567890123456789012345',
+        vehicleId: 'V123',
+      );
+      ws.testStatus.add(DriverWsStatus.connected);
+      await tester.pumpAndSettle();
+      await ctrl.toggleShareLocation(true);
+      await ctrl.toggleLiveGps(true);
+      final registering = ctrl.connectVehicle('V123');
+      await tester.pumpAndSettle();
+      expect(session, isNotNull);
+      await ctrl.toggleShareLocation(false);
+      expect(leaveCount, 1);
+      registerResponse.complete(
+        http.Response(jsonEncode({'participation_id': session}), 200),
+      );
+      await registering;
+      expect(ctrl.state.registered, isFalse);
+      expect(ctrl.state.guidanceStatus, 'OPTED_OUT');
+      expect(
+        (await SharedPreferences.getInstance()).getString(
+          participationPreferenceKey,
+        ),
+        isNull,
+      );
+      ctrl.dispose();
+    },
+  );
 }

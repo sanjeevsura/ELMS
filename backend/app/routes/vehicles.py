@@ -7,10 +7,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.models import (
     VehicleFcmTokenRequest,
     VehicleLocationUpdateRequest,
+    VehicleLeaveRequest,
     VehicleRegisterRequest,
 )
 from app.security import Principal, authorize, guard_simulation, require_principal
 from app.services.vehicle_service import public_vehicle, vehicle_service
+from app.services.participation import ParticipationError
 
 router = APIRouter(prefix="/api/vehicles", tags=["Vehicles"])
 
@@ -21,7 +23,7 @@ async def register_vehicle(req: VehicleRegisterRequest, principal: Principal | N
     guard_simulation(req.is_simulated)
     try:
         vehicle = await vehicle_service.register_vehicle(req)
-        return {"status": "registered", "vehicle": public_vehicle(vehicle)}
+        return {"status": "registered", "vehicle": public_vehicle(vehicle), "participation_id": vehicle.get("participation_id")}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -37,6 +39,8 @@ async def update_vehicle_location(vehicle_id: str, req: VehicleLocationUpdateReq
         return {"status": "updated", "vehicle": public_vehicle(vehicle)}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ParticipationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -47,7 +51,7 @@ async def update_vehicle_location(vehicle_id: str, req: VehicleLocationUpdateReq
 async def update_vehicle_fcm_token(vehicle_id: str, req: VehicleFcmTokenRequest, principal: Principal | None = Depends(require_principal)) -> dict:
     authorize(principal, "driver", vehicle_id)
     try:
-        vehicle = await vehicle_service.update_fcm_token(vehicle_id, req.fcm_token or "")
+        vehicle = await vehicle_service.update_fcm_token(vehicle_id, req.fcm_token or "", req.participation_id)
         return {
             "status": "token_updated",
             "vehicle_id": vehicle_id,
@@ -56,6 +60,19 @@ async def update_vehicle_fcm_token(vehicle_id: str, req: VehicleFcmTokenRequest,
         }
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ParticipationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/{vehicle_id}/leave")
+async def leave_vehicle(vehicle_id: str, req: VehicleLeaveRequest, principal: Principal | None = Depends(require_principal)) -> dict:
+    authorize(principal, "driver", vehicle_id)
+    try:
+        return await vehicle_service.leave(vehicle_id, req.participation_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
