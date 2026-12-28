@@ -1,13 +1,13 @@
-"""Alert retrieval and acknowledgement latency recording service."""
+"""Alert retrieval, multi-emergency conflict resolution, and acknowledgement latency service."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from app.database import db_manager
 from app.metrics import metrics_collector
-from app.models import AlertAcknowledgeRequest
+from app.models import ActionType, AlertAcknowledgeRequest, EmergencyStatus, SafetyStatus
 from app.utils.time_utils import utc_iso, utc_now
 from app.websocket_manager import ws_manager
 
@@ -25,22 +25,89 @@ def _parse_iso(ts: Optional[str]) -> Optional[datetime]:
         return None
 
 
+_ACTION_PRIORITY: Dict[str, int] = {
+    ActionType.SLOW_DOWN_AND_KEEP_CLEAR.value: 5,
+    ActionType.MOVE_LEFT_WHEN_SAFE.value: 4,
+    ActionType.MOVE_RIGHT_WHEN_SAFE.value: 4,
+    ActionType.GENERAL_WARNING.value: 3,
+    ActionType.STAY_IN_LANE.value: 2,
+    ActionType.NO_ALERT.value: 0,
+}
+
+
 class AlertService:
-    """Handles vehicle alert history and acknowledgement round-trip telemetry."""
+    """Handles vehicle alert history, active multi-emergency resolution, and acknowledgement telemetry."""
 
     async def get_vehicle_alerts(self, vehicle_id: str, limit: int = 50) -> Dict[str, Any]:
         db = db_manager.require_db()
-        vehicle = await db.vehicles.find_one({"vehicle_id": vehicle_id}, {"_id": 0})
+
+        # Fetch only active emergency IDs so stopped missions never leak into current_action
+        active_emg_docs = await db.emergencies.find(
+            {"status": EmergencyStatus.ACTIVE.value}, {"_id": 0, "emergency_id": 1}
+        ).to_list(length=100)
+        active_emg_ids = [d["emergency_id"] for d in active_emg_docs]
+
+        active_states: List[Dict[str, Any]] = []
+        if active_emg_ids:
+            active_states = await db.vehicle_emergency_states.find(
+                {
+                    "vehicle_id": vehicle_id,
+                    "emergency_id": {"$in": active_emg_ids},
+                },
+                {"_id": 0},
+            ).to_list(length=50)
+
+        non_clear = [
+            s for s in active_states if s.get("assigned_action", ActionType.NO_ALERT.value) != ActionType.NO_ALERT.value
+        ]
+
+        current_action = ActionType.NO_ALERT.value
+        primary_emergency_id: Optional[str] = None
+        if non_clear:
+            actions_set = {s.get("assigned_action") for s in non_clear}
+            has_conflict_flag = any(
+                s.get("safety_status") == SafetyStatus.CONFLICTING_CORRIDORS.value
+                for s in non_clear
+            )
+            # Resolve conflicting opposite lateral advisories cleanly
+            if has_conflict_flag or (
+                ActionType.MOVE_LEFT_WHEN_SAFE.value in actions_set
+                and ActionType.MOVE_RIGHT_WHEN_SAFE.value in actions_set
+            ):
+                current_action = ActionType.GENERAL_WARNING.value
+                primary_emergency_id = max(
+                    non_clear, key=lambda s: float(s.get("obstruction_score", 0.0))
+                ).get("emergency_id")
+            else:
+                top_state = max(
+                    non_clear,
+                    key=lambda s: (
+                        _ACTION_PRIORITY.get(s.get("assigned_action", "NO_ALERT"), 0),
+                        float(s.get("obstruction_score", 0.0)),
+                    ),
+                )
+                current_action = top_state.get("assigned_action", ActionType.NO_ALERT.value)
+                primary_emergency_id = top_state.get("emergency_id")
+
         alerts = (
             await db.alerts.find({"vehicle_id": vehicle_id}, {"_id": 0})
             .sort("created_at", -1)
             .limit(limit)
             .to_list(length=limit)
         )
-        active_alert = next((a for a in alerts if not a.get("acknowledged", False)), None)
+        active_alert = next(
+            (
+                a
+                for a in alerts
+                if not a.get("acknowledged", False) and a.get("emergency_id") in active_emg_ids
+            ),
+            None,
+        )
         return {
             "vehicle_id": vehicle_id,
-            "current_action": vehicle.get("last_dispatched_action", "NO_ALERT") if vehicle else "NO_ALERT",
+            "current_action": current_action,
+            "primary_emergency_id": primary_emergency_id,
+            "active_emergency_states": active_states,
             "active_alert": active_alert,
             "history": alerts,
             "count": len(alerts),
@@ -60,14 +127,18 @@ class AlertService:
             query["alert_id"] = req.alert_id
         else:
             query["acknowledged"] = False
+            if req.emergency_id:
+                query["emergency_id"] = req.emergency_id
 
         alert_doc = await db.alerts.find_one(query, sort=[("created_at", -1)])
         if alert_doc is None and req.alert_id:
             raise KeyError(f"Alert '{req.alert_id}' not found for vehicle '{vehicle_id}'.")
 
         if alert_doc is None:
-            # Fallback to most recent alert if all were already acknowledged
-            latest = await db.alerts.find_one({"vehicle_id": vehicle_id}, sort=[("created_at", -1)])
+            fallback_query: Dict[str, Any] = {"vehicle_id": vehicle_id}
+            if req.emergency_id:
+                fallback_query["emergency_id"] = req.emergency_id
+            latest = await db.alerts.find_one(fallback_query, sort=[("created_at", -1)])
             if latest is None:
                 raise KeyError(f"No alerts found for vehicle '{vehicle_id}'.")
             alert_doc = latest
@@ -101,6 +172,21 @@ class AlertService:
             },
         )
 
+        # Keep mission-scoped state synchronized with acknowledgement
+        await db.vehicle_emergency_states.update_one(
+            {
+                "emergency_id": alert_doc.get("emergency_id"),
+                "vehicle_id": vehicle_id,
+            },
+            {
+                "$set": {
+                    "acknowledged": True,
+                    "acknowledged_at": server_ack_iso,
+                    "updated_at": server_ack_iso,
+                }
+            },
+        )
+
         ack_record = {
             "alert_id": alert_doc["alert_id"],
             "vehicle_id": vehicle_id,
@@ -121,32 +207,33 @@ class AlertService:
         metrics_collector.record_ack(
             alert_id=alert_doc["alert_id"],
             vehicle_id=vehicle_id,
-            emergency_id=alert_doc.get("emergency_id", ""),
+            emergency_id=alert_doc.get("emergency_id", "AMB001"),
             ack_roundtrip_ms=ack_roundtrip_ms,
             source=ack_record["source"],
         )
 
-        emergency_id = alert_doc.get("emergency_id")
-        if emergency_id:
-            ack_event = ws_manager.build_event(
-                event="ALERT_ACKNOWLEDGED",
-                emergency_id=emergency_id,
-                vehicle_id=vehicle_id,
-                payload={
-                    "alert_id": alert_doc["alert_id"],
-                    "assigned_action": alert_doc.get("assigned_action"),
-                    "acknowledged_at": server_ack_iso,
-                    "ack_roundtrip_ms": ack_roundtrip_ms,
-                },
-            )
-            await ws_manager.broadcast_to_emergency(emergency_id, ack_event)
+        ack_event = ws_manager.build_event(
+            event="ALERT_ACKNOWLEDGED",
+            emergency_id=alert_doc.get("emergency_id"),
+            vehicle_id=vehicle_id,
+            payload={
+                "alert_id": alert_doc["alert_id"],
+                "vehicle_id": vehicle_id,
+                "emergency_id": alert_doc.get("emergency_id"),
+                "assigned_action": alert_doc.get("assigned_action"),
+                "acknowledged_at": server_ack_iso,
+                "ack_roundtrip_ms": ack_roundtrip_ms,
+            },
+        )
+        if alert_doc.get("emergency_id"):
+            await ws_manager.broadcast_to_emergency(alert_doc["emergency_id"], ack_event)
 
         return {
             "status": "acknowledged",
             "already_acknowledged": False,
             "alert_id": alert_doc["alert_id"],
             "vehicle_id": vehicle_id,
-            "emergency_id": emergency_id,
+            "emergency_id": alert_doc.get("emergency_id"),
             "acknowledged_at": server_ack_iso,
             "ack_roundtrip_ms": ack_roundtrip_ms,
         }

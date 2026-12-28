@@ -1,0 +1,79 @@
+# ==============================================================================
+# ELMS Root .gitignore — Secrets, Build Outputs, Caches & Local Databases
+# ==============================================================================
+
+# Environment & Secret Files (preserve *.env.example templates)
+.env
+.env.*
+!.env.example
+!**/.env.example
+
+# Firebase & Cloud Credentials
+firebase-service-account.json
+**/firebase-service-account.json
+*service-account*.json
+**/*service-account*.json
+*service_account*.json
+**/*service_account*.json
+google-services.json
+**/google-services.json
+GoogleService-Info.plist
+**/GoogleService-Info.plist
+
+# Android Signing Keystores & Local Config
+*.jks
+*.keystore
+*.p12
+key.properties
+**/key.properties
+**/local.properties
+
+# Flutter / Dart Build & Cache Artifacts
+**/build/
+**/.dart_tool/
+.flutter-plugins
+**/.flutter-plugins
+.flutter-plugins-dependencies
+**/.flutter-plugins-dependencies
+.packages
+**/.packages
+**/app-*.apk
+**/app-*.aab
+**/*.ipa
+
+# Python Virtual Environments & Caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+**/.venv/
+venv/
+**/venv/
+env/
+.pytest_cache/
+**/.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local Database, Logs & Runtime Exports
+mongodb-data/
+**/mongodb-data/
+*.pid
+logs/
+**/logs/*.log
+**/*.log
+backend/exports/*.csv
+!backend/exports/.gitkeep
+
+# Temporary & IDE Files
+.vscode/
+.idea/
+*.swp
+*.swo
+*.tmp
+*~
+Thumbs.db
+.DS_Store

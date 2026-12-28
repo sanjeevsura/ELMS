@@ -2,9 +2,16 @@ __pycache__/
 *.py[cod]
 *$py.class
 .env
+.env.*
+!.env.example
+firebase-service-account.json
+*service-account*.json
+*service_account*.json
 firebase/service_account.json
 *.pem
 *.key
+*.jks
+*.keystore
 logs/*.log
 exports/*.csv
 .pytest_cache/

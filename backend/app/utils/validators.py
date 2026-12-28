@@ -1,4 +1,4 @@
-"""Input coordinate, speed, heading, and jump validators."""
+"""Input coordinate, speed, heading, accuracy, and jump validators."""
 
 import math
 from typing import Optional
@@ -30,6 +30,15 @@ def validate_speed(speed_kmh: float) -> float:
     return float(speed_kmh)
 
 
+def validate_accuracy(gps_accuracy_m: Optional[float]) -> Optional[float]:
+    """Validate optional GPS horizontal accuracy radius in metres."""
+    if gps_accuracy_m is None:
+        return None
+    if not math.isfinite(gps_accuracy_m) or gps_accuracy_m < 0.0:
+        raise ValueError(f"Invalid gps_accuracy_m: {gps_accuracy_m}. Must be >= 0.")
+    return float(gps_accuracy_m)
+
+
 def is_unrealistic_gps_jump(
     prev_lat: Optional[float],
     prev_lon: Optional[float],
@@ -42,8 +51,7 @@ def is_unrealistic_gps_jump(
     """
     Detect physically implausible GPS jumps between consecutive updates.
 
-    Allows instantaneous jumps only when delta_t <= 0 or no prior position exists,
-    except rejecting absurd jumps > 500m in <= 1s.
+    Allows small GNSS jitter up to 150m while rejecting high-speed teleports.
     """
     if prev_lat is None or prev_lon is None or prev_ts_epoch is None:
         return False

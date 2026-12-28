@@ -1,13 +1,15 @@
-"""Vehicle registration, GPS smoothing update, and geospatial lookup service."""
+"""Vehicle registration, velocity-compensated GPS smoothing, TTL checks, and geospatial lookup."""
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, Iterable, List, Optional, Set
 
+from app.config import get_settings
 from app.database import db_manager
 from app.engine import engine
-from app.models import ActionType, VehicleLocationUpdateRequest, VehicleRegisterRequest
+from app.models import VehicleLocationUpdateRequest, VehicleRegisterRequest
 from app.utils.geo_utils import haversine_distance_m
 from app.utils.time_utils import utc_iso
 
@@ -15,18 +17,27 @@ logger = logging.getLogger(__name__)
 
 
 class VehicleService:
-    """Handles vehicle lifecycle and geospatial queries in MongoDB."""
+    """Handles vehicle lifecycle, consent/privacy state, and scoped geospatial queries in MongoDB."""
 
     async def register_vehicle(self, req: VehicleRegisterRequest) -> Dict[str, Any]:
         db = db_manager.require_db()
         now = utc_iso()
+        now_epoch = time.time()
+
         engine.gps_filter.reset(req.vehicle_id)
         s_lat, s_lon = engine.gps_filter.update(
-            req.vehicle_id, req.latitude, req.longitude, bypass_jump_check=True
+            req.vehicle_id,
+            req.latitude,
+            req.longitude,
+            timestamp_epoch=now_epoch,
+            bypass_jump_check=True,
+            speed_kmh=req.speed_kmh,
+            heading=req.heading,
+            gps_accuracy_m=req.gps_accuracy_m,
         )
 
         token = req.fcm_token or req.device_token
-        doc = {
+        doc: Dict[str, Any] = {
             "vehicle_id": req.vehicle_id,
             "device_token": token,
             "fcm_token": token,
@@ -34,20 +45,23 @@ class VehicleService:
             "raw_location": {"type": "Point", "coordinates": [req.longitude, req.latitude]},
             "heading": float(req.heading % 360.0),
             "speed_kmh": float(req.speed_kmh),
+            "gps_accuracy_m": req.gps_accuracy_m,
             "vehicle_type": req.vehicle_type,
             "location_sharing": req.location_sharing,
-            "last_dispatched_action": ActionType.NO_ALERT.value,
             "is_simulated": req.is_simulated,
+            "simulation_run_id": req.simulation_run_id if req.is_simulated else None,
+            "road_geometry_verified": req.road_geometry_verified,
+            "has_curb_or_median_data": req.has_curb_or_median_data,
+            "left_lane_available": req.left_lane_available,
+            "right_lane_available": req.right_lane_available,
             "last_seen": now,
+            "last_seen_epoch": now_epoch,
             "updated_at": now,
         }
 
         existing = await db.vehicles.find_one({"vehicle_id": req.vehicle_id})
         if existing:
-            await db.vehicles.update_one(
-                {"vehicle_id": req.vehicle_id},
-                {"$set": doc},
-            )
+            await db.vehicles.update_one({"vehicle_id": req.vehicle_id}, {"$set": doc})
             created_at = existing.get("created_at", now)
         else:
             doc["created_at"] = now
@@ -63,9 +77,11 @@ class VehicleService:
         vehicle_id: str,
         req: VehicleLocationUpdateRequest,
         bypass_jump_check: bool = False,
+        timestamp_epoch: Optional[float] = None,
     ) -> Dict[str, Any]:
         db = db_manager.require_db()
         now = utc_iso()
+        now_epoch = timestamp_epoch if timestamp_epoch is not None else time.time()
 
         existing = await db.vehicles.find_one({"vehicle_id": vehicle_id})
         if not existing:
@@ -75,20 +91,37 @@ class VehicleService:
             vehicle_id,
             req.latitude,
             req.longitude,
+            timestamp_epoch=now_epoch,
             bypass_jump_check=bypass_jump_check or req.is_simulated,
+            speed_kmh=req.speed_kmh,
+            heading=req.heading,
+            gps_accuracy_m=req.gps_accuracy_m,
         )
 
+        # Preserve strict consent withdrawal: if location sharing disabled, blank stored coords cleanly if requested?
+        # Keep coarse/privacy-flagged coordinates for D_GEN 400m general fallback unless vehicle deletes registration.
         update_fields: Dict[str, Any] = {
             "location": {"type": "Point", "coordinates": [s_lon, s_lat]},
             "raw_location": {"type": "Point", "coordinates": [req.longitude, req.latitude]},
             "heading": float(req.heading % 360.0),
             "speed_kmh": float(req.speed_kmh),
+            "gps_accuracy_m": req.gps_accuracy_m if req.gps_accuracy_m is not None else existing.get("gps_accuracy_m"),
             "is_simulated": req.is_simulated,
+            "simulation_run_id": (req.simulation_run_id if req.is_simulated else None),
             "last_seen": now,
+            "last_seen_epoch": now_epoch,
             "updated_at": now,
         }
         if req.location_sharing is not None:
             update_fields["location_sharing"] = req.location_sharing
+        if req.road_geometry_verified is not None:
+            update_fields["road_geometry_verified"] = req.road_geometry_verified
+        if req.has_curb_or_median_data is not None:
+            update_fields["has_curb_or_median_data"] = req.has_curb_or_median_data
+        if req.left_lane_available is not None:
+            update_fields["left_lane_available"] = req.left_lane_available
+        if req.right_lane_available is not None:
+            update_fields["right_lane_available"] = req.right_lane_available
 
         await db.vehicles.update_one({"vehicle_id": vehicle_id}, {"$set": update_fields})
         updated = await db.vehicles.find_one({"vehicle_id": vehicle_id}, {"_id": 0})
@@ -114,55 +147,122 @@ class VehicleService:
             },
         )
         updated = await db.vehicles.find_one({"vehicle_id": vehicle_id}, {"_id": 0})
-        return updated or {"vehicle_id": vehicle_id, "fcm_token": fcm_token, "updated_at": now}
+        return updated or {"vehicle_id": vehicle_id, "updated_at": now}
+
+    async def delete_vehicle(self, vehicle_id: str) -> Dict[str, Any]:
+        """Delete vehicle profile and active emergency states on privacy withdrawal."""
+        db = db_manager.require_db()
+        res = await db.vehicles.delete_one({"vehicle_id": vehicle_id})
+        await db.vehicle_emergency_states.delete_many({"vehicle_id": vehicle_id})
+        engine.gps_filter.reset(vehicle_id)
+        if res.deleted_count == 0:
+            raise KeyError(f"Vehicle '{vehicle_id}' not found.")
+        return {"status": "deleted", "vehicle_id": vehicle_id}
 
     async def get_nearby_vehicles(
         self,
         latitude: float,
         longitude: float,
         radius_m: float = 1000.0,
-        limit: int = 100,
+        limit: int = 200,
+        is_simulated: Optional[bool] = None,
+        simulation_run_id: Optional[str] = None,
+        exclude_vehicle_ids: Optional[Iterable[str]] = None,
+        include_stale: bool = False,
+        telemetry_ttl_sec: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
-        """Query nearby vehicles using MongoDB 2dsphere geospatial index."""
+        """
+        Query active, non-stale nearby vehicles scoped cleanly by simulation namespace.
+        """
         db = db_manager.require_db()
+        settings = get_settings()
+        ttl = telemetry_ttl_sec if telemetry_ttl_sec is not None else settings.TELEMETRY_TTL_SEC
+        now_epoch = time.time()
+        min_epoch = now_epoch - ttl
+
+        excluded: Set[str] = set(exclude_vehicle_ids or [])
+
+        base_filter: Dict[str, Any] = {}
+        if is_simulated is True:
+            base_filter["is_simulated"] = True
+            if simulation_run_id:
+                base_filter["simulation_run_id"] = simulation_run_id
+        elif is_simulated is False:
+            base_filter["is_simulated"] = False
+
+        if excluded:
+            base_filter["vehicle_id"] = {"$nin": list(excluded)}
+
+        if not include_stale:
+            base_filter["$or"] = [
+                {"last_seen_epoch": {"$gte": min_epoch}},
+                {"last_seen_epoch": {"$exists": False}},
+            ]
 
         docs: List[Dict[str, Any]] = []
-        try:
-            cursor = db.vehicles.find(
-                {
-                    "location": {
-                        "$nearSphere": {
-                            "$geometry": {
-                                "type": "Point",
-                                "coordinates": [longitude, latitude],
-                            },
-                            "$maxDistance": radius_m,
-                        }
-                    }
-                },
-                {"_id": 0},
-            ).limit(limit)
-            docs = await cursor.to_list(length=limit)
-        except Exception:
-            # Fallback for mock drivers that do not implement $nearSphere
-            all_docs = await db.vehicles.find({}, {"_id": 0}).to_list(length=500)
-            for d in all_docs:
-                coords = d.get("location", {}).get("coordinates")
-                if coords and len(coords) == 2:
-                    dist = haversine_distance_m(latitude, longitude, coords[1], coords[0])
-                    if dist <= radius_m:
-                        d["distance_m"] = round(dist, 2)
-                        docs.append(d)
-            docs.sort(key=lambda x: x.get("distance_m", 0.0))
-            docs = docs[:limit]
-            return docs
+        geo_query = {
+            **base_filter,
+            "location": {
+                "$nearSphere": {
+                    "$geometry": {"type": "Point", "coordinates": [longitude, latitude]},
+                    "$maxDistance": radius_m,
+                }
+            },
+        }
 
+        if not db_manager.is_mock_client:
+            try:
+                cursor = db.vehicles.find(geo_query, {"_id": 0}).limit(limit)
+                docs = await cursor.to_list(length=limit)
+            except Exception as exc:
+                if not settings.ALLOW_FALLBACK_GEO_QUERY:
+                    logger.error("MongoDB $nearSphere query failed: %s", exc)
+                    raise RuntimeError(f"Geospatial query failed: {exc}") from exc
+                logger.warning("Falling back to Python Haversine scan: %s", exc)
+                docs = await self._python_geo_scan(db, base_filter, latitude, longitude, radius_m, limit)
+        else:
+            docs = await self._python_geo_scan(db, base_filter, latitude, longitude, radius_m, limit)
+
+        filtered: List[Dict[str, Any]] = []
         for d in docs:
+            vid = d.get("vehicle_id")
+            if vid in excluded:
+                continue
+            ls_epoch = d.get("last_seen_epoch")
+            age_sec = max(0.0, now_epoch - float(ls_epoch)) if ls_epoch is not None else 0.0
+            if not include_stale and ls_epoch is not None and age_sec > ttl:
+                continue
             coords = d.get("location", {}).get("coordinates", [longitude, latitude])
-            d["distance_m"] = round(
-                haversine_distance_m(latitude, longitude, coords[1], coords[0]), 2
-            )
-        return docs
+            d["distance_m"] = round(haversine_distance_m(latitude, longitude, coords[1], coords[0]), 2)
+            d["telemetry_age_sec"] = round(age_sec, 3)
+            # Redact raw push tokens from general spatial listings
+            d.pop("device_token", None)
+            d.pop("fcm_token", None)
+            filtered.append(d)
+
+        return filtered
+
+    @staticmethod
+    async def _python_geo_scan(
+        db: Any,
+        base_filter: Dict[str, Any],
+        latitude: float,
+        longitude: float,
+        radius_m: float,
+        limit: int,
+    ) -> List[Dict[str, Any]]:
+        query_filter = {k: v for k, v in base_filter.items() if k != "$or"}
+        all_docs = await db.vehicles.find(query_filter, {"_id": 0}).to_list(length=2000)
+        matched: List[Dict[str, Any]] = []
+        for d in all_docs:
+            coords = d.get("location", {}).get("coordinates")
+            if coords and len(coords) == 2:
+                dist = haversine_distance_m(latitude, longitude, coords[1], coords[0])
+                if dist <= radius_m:
+                    d["distance_m"] = round(dist, 2)
+                    matched.append(d)
+        matched.sort(key=lambda x: x.get("distance_m", 0.0))
+        return matched[:limit]
 
 
 vehicle_service = VehicleService()

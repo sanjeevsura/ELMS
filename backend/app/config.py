@@ -36,9 +36,11 @@ WEIGHT_PROXIMITY: float = 0.35
 WEIGHT_SPATIAL: float = 0.45
 WEIGHT_ETA: float = 0.20
 
-# Decision thresholds
+# Decision & safety gate thresholds
 CRITICAL_DISTANCE_M: float = 35.0
 ADJACENT_LONGITUDINAL_CHECK_M: float = 25.0
+MAX_DIRECTIONAL_GPS_ACCURACY_M: float = 8.0
+DEFAULT_TELEMETRY_TTL_SEC: float = 30.0
 
 
 class Settings(BaseSettings):
@@ -51,21 +53,31 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "ELMS Backend"
-    APP_VERSION: str = "1.0.0"
+    APP_VERSION: str = "1.1.0"
     SCHEMA_VERSION: str = "1.0"
     HOST: str = "0.0.0.0"
     PORT: int = 8000
 
     MONGODB_URI: str = "mongodb://localhost:27017"
     DATABASE_NAME: str = "elms_database"
+    DB_TIMEOUT_MS: int = 1500
+    DB_RECONNECT_COOLDOWN_SEC: float = 5.0
+    ALLOW_FALLBACK_GEO_QUERY: bool = False
 
     ENABLE_FCM: bool = False
     FIREBASE_CREDENTIALS_PATH: str = "firebase-service-account.json"
 
     GPS_EMA_ALPHA: float = 0.35
     GPS_MAX_JUMP_SPEED_KMH: float = 300.0
+    GPS_MAX_DIRECTIONAL_ACCURACY_M: float = MAX_DIRECTIONAL_GPS_ACCURACY_M
+    TELEMETRY_TTL_SEC: float = DEFAULT_TELEMETRY_TTL_SEC
     SIMULATION_INTERVAL: float = 1.0
     SIMULATION_SEED: int = 42
+
+    AUTH_SECRET_KEY: str = "elms-dev-ephemeral-secret-override-in-env"
+    AUTH_TOKEN_TTL_SEC: int = 86400
+    AUTH_REQUIRED: bool = False
+    RATE_LIMIT_PER_MIN: int = 600
 
     CORS_ORIGINS: str = "*"
     LOG_LEVEL: str = "INFO"

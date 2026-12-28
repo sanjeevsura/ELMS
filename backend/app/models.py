@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
@@ -10,6 +9,9 @@ from uuid import uuid4
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.utils.time_utils import utc_iso
+
+
+ID_PATTERN = r"^[A-Za-z0-9_-]{2,64}$"
 
 
 class EmergencyType(str, Enum):
@@ -37,9 +39,16 @@ class SafetyStatus(str, Enum):
     OPPOSITE_DIRECTION = "OPPOSITE_DIRECTION"
     OUT_OF_RANGE = "OUT_OF_RANGE"
     ADJACENT_SAFE = "ADJACENT_SAFE"
+    ADJACENT_ROAD = "ADJACENT_ROAD"
     PRIVACY_FALLBACK = "PRIVACY_FALLBACK"
     OBSTRUCTING = "OBSTRUCTING"
     CRITICAL_PROXIMITY = "CRITICAL_PROXIMITY"
+    BEHIND_EMERGENCY = "BEHIND_EMERGENCY"
+    BEYOND_CORRIDOR = "BEYOND_CORRIDOR"
+    SELF_EXCLUDED = "SELF_EXCLUDED"
+    STALE_TELEMETRY = "STALE_TELEMETRY"
+    UNVERIFIED_GEOMETRY = "UNVERIFIED_GEOMETRY"
+    CONFLICTING_CORRIDORS = "CONFLICTING_CORRIDORS"
 
 
 class GeoJSONPoint(BaseModel):
@@ -87,6 +96,9 @@ class VehicleEvaluation(BaseModel):
     speed_kmh: float
     location_sharing: bool
     is_simulated: bool = False
+    gps_accuracy_m: Optional[float] = None
+    road_geometry_verified: bool = False
+    directional_guidance_permitted: bool = False
 
     distance_m: float
     longitudinal_m: float
@@ -101,15 +113,20 @@ class VehicleEvaluation(BaseModel):
     assigned_action: ActionType
     previous_action: ActionType
     action_changed: bool
+    alert_stage: str = "NONE"
+    route_version: int = 1
     safety_status: SafetyStatus
     safer_side: Optional[str] = None
     reason: str
+    advisory_message: str = "Path clear."
     evaluated_at: str
 
 
 class CorridorPrediction(BaseModel):
     emergency_id: str
+    vehicle_id: Optional[str] = None
     emergency_type: EmergencyType
+    route_version: int = 1
     raw_location: LatLonPoint
     smoothed_location: LatLonPoint
     effective_speed_mps: float
@@ -119,6 +136,10 @@ class CorridorPrediction(BaseModel):
     prediction_distance_m: float
     waypoints: List[Waypoint]
     corridor_polygon: GeoJSONPolygon
+    corridor_classification: str = "PREDICTED_ALERT_REGION"
+    disclaimer: str = (
+        "Predicted advisory alert region only; not a legally reserved or physically verified road lane."
+    )
     predicted_at: str
 
 
@@ -126,18 +147,30 @@ class CorridorPrediction(BaseModel):
 # REST Request / Response Schemas
 # =============================================================================
 
+class AuthSessionRequest(BaseModel):
+    subject_id: str = Field(..., pattern=ID_PATTERN)
+    role: str = Field(default="driver", pattern=r"^(driver|emergency|researcher|authority)$")
+
+
 class EmergencyStartRequest(BaseModel):
-    emergency_id: str = Field(default="AMB001", min_length=1, max_length=64)
-    vehicle_id: Optional[str] = Field(default=None, max_length=64)
+    emergency_id: str = Field(default="AMB001", pattern=ID_PATTERN)
+    vehicle_id: Optional[str] = Field(default=None, pattern=ID_PATTERN)
     emergency_type: EmergencyType = EmergencyType.AMBULANCE
     latitude: float = Field(..., ge=-90.0, le=90.0)
     longitude: float = Field(..., ge=-180.0, le=180.0)
-    heading: float = Field(default=0.0, ge=0.0, lt=360.0)
+    heading: float = Field(default=0.0)
     speed_kmh: float = Field(default=0.0, ge=0.0)
+    gps_accuracy_m: Optional[float] = Field(default=None, ge=0.0, le=5000.0)
     destination: Optional[LatLonPoint] = None
     destination_lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
     destination_lon: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
     is_simulated: bool = False
+    simulation_run_id: Optional[str] = None
+
+    @field_validator("heading")
+    @classmethod
+    def wrap_heading(cls, v: float) -> float:
+        return float(v % 360.0)
 
     @model_validator(mode="after")
     def resolve_destination(self) -> "EmergencyStartRequest":
@@ -149,7 +182,7 @@ class EmergencyStartRequest(BaseModel):
 
 
 class EmergencyStopRequest(BaseModel):
-    emergency_id: str = Field(default="AMB001", min_length=1, max_length=64)
+    emergency_id: str = Field(default="AMB001", pattern=ID_PATTERN)
 
 
 class EmergencyUpdateRequest(BaseModel):
@@ -157,12 +190,14 @@ class EmergencyUpdateRequest(BaseModel):
     longitude: float = Field(..., ge=-180.0, le=180.0)
     speed_kmh: float = Field(default=0.0, ge=0.0)
     heading: float = Field(default=0.0)
+    gps_accuracy_m: Optional[float] = Field(default=None, ge=0.0, le=5000.0)
     emergency_type: Optional[EmergencyType] = None
     destination: Optional[LatLonPoint] = None
     destination_lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
     destination_lon: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
     client_timestamp: Optional[str] = None
     is_simulated: bool = False
+    simulation_run_id: Optional[str] = None
 
     @field_validator("heading")
     @classmethod
@@ -177,16 +212,23 @@ class EmergencyUpdateRequest(BaseModel):
 
 
 class VehicleRegisterRequest(BaseModel):
-    vehicle_id: str = Field(..., min_length=1, max_length=64)
+    vehicle_id: str = Field(..., pattern=ID_PATTERN)
     device_token: Optional[str] = None
     fcm_token: Optional[str] = None
     latitude: float = Field(..., ge=-90.0, le=90.0)
     longitude: float = Field(..., ge=-180.0, le=180.0)
     heading: float = Field(default=0.0)
     speed_kmh: float = Field(default=0.0, ge=0.0)
+    gps_accuracy_m: Optional[float] = Field(default=None, ge=0.0, le=5000.0)
     vehicle_type: str = Field(default="CAR", max_length=32)
     location_sharing: bool = True
     is_simulated: bool = False
+    simulation_run_id: Optional[str] = None
+    road_geometry_verified: bool = False
+    has_curb_or_median_data: bool = False
+    left_lane_available: Optional[bool] = None
+    right_lane_available: Optional[bool] = None
+    client_timestamp: Optional[str] = None
 
     @model_validator(mode="after")
     def sync_tokens(self) -> "VehicleRegisterRequest":
@@ -220,9 +262,15 @@ class VehicleLocationUpdateRequest(BaseModel):
     longitude: float = Field(..., ge=-180.0, le=180.0)
     heading: float = Field(default=0.0)
     speed_kmh: float = Field(default=0.0, ge=0.0)
+    gps_accuracy_m: Optional[float] = Field(default=None, ge=0.0, le=5000.0)
     location_sharing: Optional[bool] = None
     client_timestamp: Optional[str] = None
     is_simulated: bool = False
+    simulation_run_id: Optional[str] = None
+    road_geometry_verified: Optional[bool] = None
+    has_curb_or_median_data: Optional[bool] = None
+    left_lane_available: Optional[bool] = None
+    right_lane_available: Optional[bool] = None
 
     @field_validator("heading")
     @classmethod
@@ -237,11 +285,12 @@ class AlertAcknowledgeRequest(BaseModel):
 
 
 class SimulationScenarioRequest(BaseModel):
-    emergency_id: str = Field(default="AMB001", min_length=1, max_length=64)
+    emergency_id: str = Field(default="AMB001", pattern=ID_PATTERN)
     emergency_type: EmergencyType = EmergencyType.AMBULANCE
     scenario_id: str = Field(default="default_4_vehicle", max_length=64)
     auto_drive: bool = True
     seed: Optional[int] = None
+    vehicle_count: int = Field(default=4, ge=4, le=100)
     origin_lat: float = Field(default=12.9716, ge=-90.0, le=90.0)
     origin_lon: float = Field(default=77.5946, ge=-180.0, le=180.0)
     heading: float = Field(default=90.0)

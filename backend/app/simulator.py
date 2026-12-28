@@ -2,8 +2,9 @@
 Deterministic Multi-Vehicle Traffic Simulation Controller for ELMS.
 
 Exercises the exact production mathematical engine and corridor service on every tick.
-Supports 4 reproducible test vehicles (V101-V104), optional emergency auto-drive,
-start/pause/resume/stop controls, and MongoDB simulation_runs logging.
+Supports N=4..100 reproducible vehicles, strict simulation_run_id namespace isolation
+(never mixes or leaks with live records or subsequent runs), optional auto-drive,
+and automatic cleanup of transient simulated vehicle records on stop.
 """
 
 from __future__ import annotations
@@ -47,10 +48,15 @@ class SimVehicleState:
     speed_kmh: float
     longitudinal_m: float
     lateral_m: float
+    road_geometry_verified: bool = False
+    has_curb_or_median_data: bool = False
+    left_lane_available: Optional[bool] = None
+    right_lane_available: Optional[bool] = None
+    gps_accuracy_m: Optional[float] = 3.0
 
 
 class SimulationController:
-    """Deterministic asyncio simulation runner."""
+    """Deterministic namespace-isolated asyncio simulation runner."""
 
     def __init__(self) -> None:
         self._task: Optional[asyncio.Task] = None
@@ -63,7 +69,6 @@ class SimulationController:
         self.tick_count: int = 0
         self._rng: Optional[random.Random] = None
 
-        # Current emergency & vehicle states
         self._emg_lat: float = 12.9716
         self._emg_lon: float = 77.5946
         self._emg_heading: float = 90.0
@@ -109,21 +114,27 @@ class SimulationController:
         self._emg_speed_kmh = float(req.speed_kmh)
         self._emg_type = req.emergency_type
 
-        # Destination 2.5 km ahead along initial heading
         self._dest_lat, self._dest_lon = destination_point(
             self._emg_lat, self._emg_lon, self._emg_heading, 2500.0
         )
 
-        # Ensure any previous emergency mission with same ID is cleanly stopped first
         db = db_manager.require_db()
+        # Clean up any leftover previous simulated records so runs never contaminate one another
+        await db.vehicles.delete_many({"is_simulated": True})
+
         existing_emg = await db.emergencies.find_one({"emergency_id": req.emergency_id})
         if existing_emg and existing_emg.get("status") == "ACTIVE":
             await emergency_service.stop_emergency(req.emergency_id)
 
-        # Deterministic placement of the 4 canonical scenario vehicles relative to origin
-        # Helper computes (lat, lon) from longitudinal (ahead) and signed lateral (right > 0, left < 0)
         def place_relative(long_m: float, lat_offset_m: float) -> tuple[float, float]:
-            fwd_lat, fwd_lon = destination_point(self._emg_lat, self._emg_lon, self._emg_heading, long_m)
+            if long_m >= 0.0:
+                fwd_lat, fwd_lon = destination_point(
+                    self._emg_lat, self._emg_lon, self._emg_heading, long_m
+                )
+            else:
+                fwd_lat, fwd_lon = destination_point(
+                    self._emg_lat, self._emg_lon, (self._emg_heading + 180.0) % 360.0, abs(long_m)
+                )
             if abs(lat_offset_m) < 1e-6:
                 return fwd_lat, fwd_lon
             side_bearing = (self._emg_heading + (90.0 if lat_offset_m >= 0 else -90.0)) % 360.0
@@ -144,6 +155,10 @@ class SimulationController:
                 speed_kmh=22.0,
                 longitudinal_m=60.0,
                 lateral_m=0.0,
+                road_geometry_verified=True,
+                has_curb_or_median_data=True,
+                left_lane_available=True,
+                right_lane_available=True,
             ),
             SimVehicleState(
                 vehicle_id="V102",
@@ -154,6 +169,10 @@ class SimulationController:
                 speed_kmh=34.0,
                 longitudinal_m=135.0,
                 lateral_m=-1.2,
+                road_geometry_verified=True,
+                has_curb_or_median_data=True,
+                left_lane_available=True,
+                right_lane_available=True,
             ),
             SimVehicleState(
                 vehicle_id="V103",
@@ -164,6 +183,8 @@ class SimulationController:
                 speed_kmh=44.0,
                 longitudinal_m=95.0,
                 lateral_m=4.8,
+                road_geometry_verified=True,
+                has_curb_or_median_data=True,
             ),
             SimVehicleState(
                 vehicle_id="V104",
@@ -177,7 +198,49 @@ class SimulationController:
             ),
         ]
 
-        # Register all 4 simulated vehicles in MongoDB
+        # Deterministic extra vehicles when scaling N > 4 (10, 20, 50, 100)
+        for idx in range(5, req.vehicle_count + 1):
+            vid = f"V{100 + idx}"
+            bucket = idx % 4
+            if bucket == 0:
+                long_m = 80.0 + float((idx * 17) % 160)
+                lat_m = self._rng.choice([-1.5, 0.0, 1.5])
+                hdg = self._emg_heading
+                role = "extra_forward"
+            elif bucket == 1:
+                long_m = -20.0 - float((idx * 13) % 140)
+                lat_m = 0.0
+                hdg = self._emg_heading
+                role = "extra_trailing"
+            elif bucket == 2:
+                long_m = 40.0 + float((idx * 19) % 240)
+                lat_m = 8.5  # adjacent frontage/parallel road (> 6.5m)
+                hdg = self._emg_heading
+                role = "extra_adjacent_road"
+            else:
+                long_m = 50.0 + float((idx * 23) % 300)
+                lat_m = -4.5
+                hdg = (self._emg_heading + 180.0) % 360.0
+                role = "extra_opposite"
+
+            p_lat, p_lon = place_relative(long_m, lat_m)
+            self._vehicles.append(
+                SimVehicleState(
+                    vehicle_id=vid,
+                    role=role,
+                    lat=p_lat,
+                    lon=p_lon,
+                    heading=hdg,
+                    speed_kmh=30.0 + float((idx * 3) % 20),
+                    longitudinal_m=long_m,
+                    lateral_m=lat_m,
+                    road_geometry_verified=(bucket == 0),
+                    has_curb_or_median_data=(bucket == 0),
+                    left_lane_available=True,
+                    right_lane_available=True,
+                )
+            )
+
         for sv in self._vehicles:
             await vehicle_service.register_vehicle(
                 VehicleRegisterRequest(
@@ -186,13 +249,18 @@ class SimulationController:
                     longitude=sv.lon,
                     heading=sv.heading,
                     speed_kmh=sv.speed_kmh,
+                    gps_accuracy_m=sv.gps_accuracy_m,
                     vehicle_type="CAR",
                     location_sharing=True,
                     is_simulated=True,
+                    simulation_run_id=self.simulation_run_id,
+                    road_geometry_verified=sv.road_geometry_verified,
+                    has_curb_or_median_data=sv.has_curb_or_median_data,
+                    left_lane_available=sv.left_lane_available,
+                    right_lane_available=sv.right_lane_available,
                 )
             )
 
-        # Start emergency mission through production service
         start_res = await emergency_service.start_emergency(
             EmergencyStartRequest(
                 emergency_id=self.emergency_id,
@@ -201,12 +269,13 @@ class SimulationController:
                 longitude=self._emg_lon,
                 heading=self._emg_heading,
                 speed_kmh=self._emg_speed_kmh,
+                gps_accuracy_m=3.0,
                 destination=LatLonPoint(latitude=self._dest_lat, longitude=self._dest_lon),
                 is_simulated=True,
+                simulation_run_id=self.simulation_run_id,
             )
         )
 
-        # Log simulation_run record
         await db.simulation_runs.insert_one(
             {
                 "simulation_run_id": self.simulation_run_id,
@@ -225,11 +294,11 @@ class SimulationController:
                     "heading": self._emg_heading,
                     "speed_kmh": self._emg_speed_kmh,
                     "interval_sec": settings.SIMULATION_INTERVAL,
+                    "vehicle_count": len(self._vehicles),
                 },
             }
         )
 
-        # Execute initial tick immediately so first cycle metrics & actions are ready
         initial_tick = await self.step_once()
 
         self.running = True
@@ -262,17 +331,15 @@ class SimulationController:
         }
 
     async def step_once(self) -> Dict[str, Any]:
-        """Advance emergency + 4 vehicles by 1 simulation step and invoke production engine."""
+        """Advance emergency + simulated vehicles by 1 step using the real production pipeline."""
         if self.emergency_id is None:
             raise RuntimeError("No active simulation emergency_id.")
 
         dt = 1.0
         self.tick_count += 1
 
-        # Advance emergency vehicle if auto_drive is enabled
         if self.auto_drive:
             step_m = (self._emg_speed_kmh / 3.6) * dt
-            # Gentle arterial curve after tick 10 to exercise curved corridor geometry
             if 10 <= self.tick_count <= 20:
                 self._emg_heading = (self._emg_heading + 1.5) % 360.0
             self._emg_lat, self._emg_lon = destination_point(
@@ -282,14 +349,11 @@ class SimulationController:
                 self._emg_lat, self._emg_lon, self._emg_heading, 2000.0
             )
 
-        # Advance each simulated vehicle deterministically
         for sv in self._vehicles:
-            # V102 executes a realistic lateral lane-shift left between ticks 8..16
             if sv.vehicle_id == "V102" and 8 <= self.tick_count <= 16:
                 shift_bearing = (self._emg_heading - 90.0) % 360.0
                 sv.lat, sv.lon = destination_point(sv.lat, sv.lon, shift_bearing, 0.45)
 
-            # V104 loops ahead again once 250m behind so opposite traffic keeps flowing in demos
             if sv.vehicle_id == "V104" and self.tick_count % 25 == 0:
                 fwd_lat, fwd_lon = destination_point(self._emg_lat, self._emg_lon, self._emg_heading, 180.0)
                 side_b = (self._emg_heading - 90.0) % 360.0
@@ -306,13 +370,18 @@ class SimulationController:
                     longitude=sv.lon,
                     heading=sv.heading,
                     speed_kmh=sv.speed_kmh,
+                    gps_accuracy_m=sv.gps_accuracy_m,
                     location_sharing=True,
                     is_simulated=True,
+                    simulation_run_id=self.simulation_run_id,
+                    road_geometry_verified=sv.road_geometry_verified,
+                    has_curb_or_median_data=sv.has_curb_or_median_data,
+                    left_lane_available=sv.left_lane_available,
+                    right_lane_available=sv.right_lane_available,
                 ),
                 bypass_jump_check=True,
             )
 
-        # Run real production corridor update & scoring engine
         result = await corridor_service.process_emergency_update(
             emergency_id=self.emergency_id,
             req=EmergencyUpdateRequest(
@@ -320,9 +389,11 @@ class SimulationController:
                 longitude=self._emg_lon,
                 speed_kmh=self._emg_speed_kmh,
                 heading=self._emg_heading,
+                gps_accuracy_m=3.0,
                 emergency_type=self._emg_type,
                 destination=LatLonPoint(latitude=self._dest_lat, longitude=self._dest_lon),
                 is_simulated=True,
+                simulation_run_id=self.simulation_run_id,
             ),
             simulation_run_id=self.simulation_run_id,
             scenario_id=self.scenario_id,
@@ -390,6 +461,14 @@ class SimulationController:
             emg_doc = await db_manager.db.emergencies.find_one({"emergency_id": emg_id})
             if emg_doc and emg_doc.get("status") == "ACTIVE":
                 await emergency_service.stop_emergency(emg_id)
+
+        # Clean up ephemeral simulated vehicle records so they cannot contaminate future runs
+        if db_manager.connected and db_manager.db is not None and run_id:
+            await db_manager.db.vehicles.delete_many(
+                {"is_simulated": True, "simulation_run_id": run_id}
+            )
+            for sv in self._vehicles:
+                engine.gps_filter.reset(sv.vehicle_id)
 
         if emg_id:
             stop_event = ws_manager.build_event(

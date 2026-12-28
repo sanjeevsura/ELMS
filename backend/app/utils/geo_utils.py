@@ -188,11 +188,9 @@ def project_point_onto_path(
         ux = dx / seg_len
         uy = dy / seg_len
 
-        # Unclamped projection for first segment if behind origin so negative longitudinal is preserved
+        # Unclamped longitudinal projection at first segment start or last segment end
         raw_proj = (vx - ax) * ux + (vy - ay) * uy
-        if idx == 0 and raw_proj < 0.0:
-            clamped_proj = 0.0
-        elif raw_proj < 0.0:
+        if raw_proj < 0.0:
             clamped_proj = 0.0
         elif raw_proj > seg_len:
             clamped_proj = seg_len
@@ -205,10 +203,13 @@ def project_point_onto_path(
 
         if dist_sq < best_dist_sq:
             best_dist_sq = dist_sq
-            # Use raw_proj if behind origin on first segment
+            # Preserve signed longitudinal offset when behind origin or past final corridor endpoint
             if idx == 0 and raw_proj < 0.0:
                 best_longitudinal = raw_proj
                 best_signed_lat = (vx - ax) * uy - (vy - ay) * ux
+            elif idx == len(enu_pts) - 2 and raw_proj > seg_len:
+                best_longitudinal = cum_len + raw_proj
+                best_signed_lat = (vx - px) * uy - (vy - py) * ux
             else:
                 best_longitudinal = cum_len + clamped_proj
                 best_signed_lat = (vx - px) * uy - (vy - py) * ux

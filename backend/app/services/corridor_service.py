@@ -1,7 +1,8 @@
 """
 Corridor orchestration service:
-Runs the authoritative engine, updates MongoDB, deduplicates notifications,
-routes targeted driver WebSocket/FCM alerts, and logs telemetry.
+Runs the authoritative engine, isolates emergency state & simulation namespaces,
+resolves concurrent corridor conflicts, deduplicates alerts per (emergency_id, vehicle_id),
+and streams telemetry.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from app.models import (
     EmergencyType,
     EmergencyUpdateRequest,
     LatLonPoint,
-    VehicleEvaluation,
+    SafetyStatus,
 )
 from app.notification_service import NotificationService
 from app.services.vehicle_service import vehicle_service
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 
 class CorridorService:
-    """Coordinates real-time corridor calculation and targeted alert distribution."""
+    """Coordinates real-time corridor calculation, conflict resolution, and targeted alerts."""
 
     def __init__(self) -> None:
         self.notifier = NotificationService(ws_manager=ws_manager)
@@ -55,6 +56,11 @@ class CorridorService:
             raise ValueError(f"Emergency '{emergency_id}' is not ACTIVE.")
 
         emg_type = req.emergency_type or EmergencyType(emergency_doc.get("emergency_type", "AMBULANCE"))
+        emg_vehicle_id = emergency_doc.get("vehicle_id") or emergency_id
+        route_version = int(emergency_doc.get("route_version", 0)) + 1
+        is_sim = bool(req.is_simulated or emergency_doc.get("is_simulated", False) or simulation_run_id)
+        eff_sim_run_id = simulation_run_id or req.simulation_run_id or emergency_doc.get("simulation_run_id")
+
         destination = req.destination
         if destination is None and emergency_doc.get("destination"):
             dest_coords = emergency_doc["destination"].get("coordinates")
@@ -64,36 +70,57 @@ class CorridorService:
         calc_started_iso = utc_iso()
         corridor = engine.predict_corridor(
             emergency_id=emergency_id,
+            vehicle_id=emg_vehicle_id,
             emergency_type=emg_type,
+            route_version=route_version,
             raw_lat=req.latitude,
             raw_lon=req.longitude,
             heading=req.heading,
             speed_kmh=req.speed_kmh,
             destination=destination,
             use_ema=True,
-            bypass_jump_check=bypass_jump_check or req.is_simulated,
+            bypass_jump_check=bypass_jump_check or is_sim,
+            gps_accuracy_m=req.gps_accuracy_m,
         )
 
-        # Retrieve vehicles within 1000m so vehicles exiting the 500m zone also reset cleanly
+        # Namespace-isolated, non-stale, self-excluded geospatial query
         nearby_docs = await vehicle_service.get_nearby_vehicles(
             latitude=corridor.smoothed_location.latitude,
             longitude=corridor.smoothed_location.longitude,
             radius_m=1000.0,
-            limit=200,
+            limit=300,
+            is_simulated=is_sim,
+            simulation_run_id=eff_sim_run_id if is_sim else None,
+            exclude_vehicle_ids={emergency_id, emg_vehicle_id},
+            include_stale=False,
         )
 
+        # Fetch previous alert state strictly scoped to THIS emergency_id (ELMS-002)
+        existing_states_docs = await db.vehicle_emergency_states.find(
+            {"emergency_id": emergency_id}, {"_id": 0}
+        ).to_list(length=1000)
+        state_map: Dict[str, Dict[str, Any]] = {s["vehicle_id"]: s for s in existing_states_docs}
+
+        # Read push tokens directly only for dispatch (not exposed in REST responses)
+        token_docs = await db.vehicles.find(
+            {"vehicle_id": {"$in": [v["vehicle_id"] for v in nearby_docs]}},
+            {"_id": 0, "vehicle_id": 1, "fcm_token": 1, "device_token": 1},
+        ).to_list(length=300)
+        token_map: Dict[str, Optional[str]] = {
+            t["vehicle_id"]: (t.get("fcm_token") or t.get("device_token")) for t in token_docs
+        }
+
         vehicle_inputs: List[VehicleInput] = []
-        token_map: Dict[str, Optional[str]] = {}
         for v in nearby_docs:
+            vid = v["vehicle_id"]
             coords = v.get("location", {}).get("coordinates", [0.0, 0.0])
-            raw_action = v.get("last_dispatched_action", ActionType.NO_ALERT.value)
+            st = state_map.get(vid, {})
+            raw_action = st.get("assigned_action", ActionType.NO_ALERT.value)
             try:
                 prev_action = ActionType(raw_action)
             except ValueError:
                 prev_action = ActionType.NO_ALERT
 
-            vid = v["vehicle_id"]
-            token_map[vid] = v.get("fcm_token") or v.get("device_token")
             vehicle_inputs.append(
                 VehicleInput(
                     vehicle_id=vid,
@@ -104,15 +131,22 @@ class CorridorService:
                     location_sharing=bool(v.get("location_sharing", True)),
                     last_dispatched_action=prev_action,
                     is_simulated=bool(v.get("is_simulated", False)),
+                    gps_accuracy_m=v.get("gps_accuracy_m"),
+                    road_geometry_verified=bool(v.get("road_geometry_verified", False)),
+                    has_curb_or_median_data=bool(v.get("has_curb_or_median_data", False)),
+                    left_lane_available=v.get("left_lane_available"),
+                    right_lane_available=v.get("right_lane_available"),
+                    telemetry_age_sec=v.get("telemetry_age_sec"),
+                    last_seen_iso=v.get("last_seen"),
                 )
             )
 
         evaluations, calc_time_ms = engine.evaluate_vehicles(corridor, vehicle_inputs)
         calc_completed_iso = utc_iso()
 
-        # Persist updated corridor state on emergency document
         update_emg: Dict[str, Any] = {
             "emergency_type": emg_type.value,
+            "route_version": route_version,
             "location": {
                 "type": "Point",
                 "coordinates": [corridor.smoothed_location.longitude, corridor.smoothed_location.latitude],
@@ -124,6 +158,7 @@ class CorridorService:
             "heading": corridor.effective_heading,
             "raw_heading": corridor.raw_heading,
             "speed_kmh": corridor.speed_kmh,
+            "gps_accuracy_m": req.gps_accuracy_m,
             "predicted_path": [wp.model_dump() for wp in corridor.waypoints],
             "corridor_polygon": corridor.corridor_polygon.model_dump(),
             "updated_at": calc_completed_iso,
@@ -134,39 +169,92 @@ class CorridorService:
                 "type": "Point",
                 "coordinates": [destination.longitude, destination.latitude],
             }
-
         await db.emergencies.update_one({"emergency_id": emergency_id}, {"$set": update_emg})
 
-        # Deduplicate alerts and route targeted instructions
+        # Fetch other active emergencies to detect lateral conflicts cleanly
+        other_active_emgs = await db.emergencies.find(
+            {"status": EmergencyStatus.ACTIVE.value, "emergency_id": {"$ne": emergency_id}},
+            {"_id": 0, "emergency_id": 1},
+        ).to_list(length=50)
+        active_other_ids = {e["emergency_id"] for e in other_active_emgs}
+
         ws_dispatch_start = time.perf_counter()
         dispatched_alerts: List[Dict[str, Any]] = []
         fcm_latencies_ms: List[float] = []
 
         for ev in evaluations:
-            alert_id: Optional[str] = None
+            prev_st = state_map.get(ev.vehicle_id, {})
+            existing_ack = bool(prev_st.get("acknowledged", False))
+            existing_ack_at = prev_st.get("acknowledged_at")
+            alert_id: Optional[str] = prev_st.get("last_alert_id")
+
+            eff_action = ev.assigned_action
+            eff_safety = ev.safety_status
+            eff_advisory = ev.advisory_message
+            eff_reason = ev.reason
+
+            # Multi-emergency lateral conflict check: never issue contradictory MOVE_LEFT vs MOVE_RIGHT
+            if active_other_ids and eff_action in (
+                ActionType.MOVE_LEFT_WHEN_SAFE,
+                ActionType.MOVE_RIGHT_WHEN_SAFE,
+            ):
+                other_states = await db.vehicle_emergency_states.find(
+                    {
+                        "vehicle_id": ev.vehicle_id,
+                        "emergency_id": {"$in": list(active_other_ids)},
+                    },
+                    {"_id": 0},
+                ).to_list(length=10)
+                opposite_move = (
+                    ActionType.MOVE_RIGHT_WHEN_SAFE.value
+                    if eff_action == ActionType.MOVE_LEFT_WHEN_SAFE
+                    else ActionType.MOVE_LEFT_WHEN_SAFE.value
+                )
+                if any(o.get("assigned_action") == opposite_move for o in other_states):
+                    eff_action = ActionType.GENERAL_WARNING
+                    eff_safety = SafetyStatus.CONFLICTING_CORRIDORS
+                    eff_advisory = "Multiple emergency corridors approaching. Slow down and yield when safe."
+                    eff_reason = (
+                        f"Resolved directional conflict with concurrent emergency against {ev.assigned_action.value}; "
+                        "downgraded to safe non-directional GENERAL_WARNING."
+                    )
+                    ev.assigned_action = eff_action
+                    ev.safety_status = eff_safety
+                    ev.advisory_message = eff_advisory
+                    ev.reason = eff_reason
+                    ev.action_changed = eff_action != ev.previous_action
+
             if ev.action_changed:
                 dispatched_at = utc_iso()
-                if ev.assigned_action != ActionType.NO_ALERT:
+                existing_ack = False
+                existing_ack_at = None
+                if eff_action != ActionType.NO_ALERT:
                     alert_id = f"ALT-{uuid4().hex[:12].upper()}"
                     alert_doc = {
                         "alert_id": alert_id,
                         "emergency_id": emergency_id,
                         "vehicle_id": ev.vehicle_id,
-                        "assigned_action": ev.assigned_action.value,
+                        "assigned_action": eff_action.value,
                         "previous_action": ev.previous_action.value,
-                        "reason": ev.reason,
+                        "alert_stage": ev.alert_stage,
+                        "route_version": route_version,
+                        "reason": eff_reason,
+                        "advisory_message": eff_advisory,
                         "obstruction_score": ev.obstruction_score,
                         "distance_m": ev.distance_m,
                         "lateral_offset_m": ev.lateral_offset_m,
                         "eta_seconds": ev.eta_sec,
-                        "safety_status": ev.safety_status.value,
+                        "safety_status": eff_safety.value,
                         "acknowledged": False,
                         "is_simulated": ev.is_simulated,
+                        "simulation_run_id": eff_sim_run_id if is_sim else None,
                         "created_at": dispatched_at,
                         "dispatched_at": dispatched_at,
                         "acknowledged_at": None,
                     }
                     await db.alerts.insert_one(alert_doc)
+                else:
+                    alert_id = None
 
                 targeted_event = ws_manager.build_event(
                     event="TARGETED_ALERT",
@@ -177,8 +265,10 @@ class CorridorService:
                     payload={
                         "alert_id": alert_id,
                         "emergency_type": emg_type.value,
-                        "action": ev.assigned_action.value,
+                        "route_version": route_version,
+                        "action": eff_action.value,
                         "previous_action": ev.previous_action.value,
+                        "alert_stage": ev.alert_stage,
                         "action_changed": True,
                         "obstruction_score": ev.obstruction_score,
                         "component_scores": ev.component_scores.model_dump(),
@@ -186,14 +276,14 @@ class CorridorService:
                         "lateral_offset_m": ev.lateral_offset_m,
                         "signed_lateral_offset_m": ev.signed_lateral_offset_m,
                         "eta_seconds": ev.eta_sec,
-                        "safety_status": ev.safety_status.value,
+                        "safety_status": eff_safety.value,
                         "safer_side": ev.safer_side,
-                        "reason": ev.reason,
+                        "reason": eff_reason,
+                        "advisory_message": eff_advisory,
+                        "gps_accuracy_m": ev.gps_accuracy_m,
+                        "directional_guidance_permitted": ev.directional_guidance_permitted,
                         "is_simulated": ev.is_simulated,
-                        "vehicle_location": {
-                            "latitude": ev.latitude,
-                            "longitude": ev.longitude,
-                        },
+                        "vehicle_location": {"latitude": ev.latitude, "longitude": ev.longitude},
                         "vehicle_speed_kmh": ev.speed_kmh,
                         "vehicle_heading": ev.heading,
                         "emergency_location": corridor.smoothed_location.model_dump(),
@@ -210,21 +300,63 @@ class CorridorService:
                 if delivery.get("fcm_dispatch_latency_ms") is not None:
                     fcm_latencies_ms.append(float(delivery["fcm_dispatch_latency_ms"]))
                 if delivery["success"]:
-                    await db.vehicles.update_one(
-                        {"vehicle_id": ev.vehicle_id},
-                        {"$set": {"last_dispatched_action": ev.assigned_action.value, "updated_at": dispatched_at}},
+                    await db.vehicle_emergency_states.update_one(
+                        {"emergency_id": emergency_id, "vehicle_id": ev.vehicle_id},
+                        {
+                            "$set": {
+                                "emergency_id": emergency_id,
+                                "vehicle_id": ev.vehicle_id,
+                                "assigned_action": eff_action.value,
+                                "safety_status": eff_safety.value,
+                                "alert_stage": ev.alert_stage,
+                                "route_version": route_version,
+                                "obstruction_score": ev.obstruction_score,
+                                "eta_sec": ev.eta_sec,
+                                "last_alert_id": alert_id,
+                                "acknowledged": existing_ack,
+                                "acknowledged_at": existing_ack_at,
+                                "is_simulated": is_sim,
+                                "simulation_run_id": eff_sim_run_id if is_sim else None,
+                                "timestamp": dispatched_at,
+                                "updated_at": dispatched_at,
+                            }
+                        },
+                        upsert=True,
                     )
                 if alert_id:
                     dispatched_alerts.append(
                         {
                             "alert_id": alert_id,
                             "vehicle_id": ev.vehicle_id,
-                            "action": ev.assigned_action.value,
+                            "action": eff_action.value,
                             "delivery": delivery,
                         }
                     )
             else:
-                # Send silent map/telemetry sync to connected driver without re-triggering TTS/FCM
+                # Update state route_version/score silently and sync foreground telemetry
+                await db.vehicle_emergency_states.update_one(
+                    {"emergency_id": emergency_id, "vehicle_id": ev.vehicle_id},
+                    {
+                        "$set": {
+                            "emergency_id": emergency_id,
+                            "vehicle_id": ev.vehicle_id,
+                            "assigned_action": eff_action.value,
+                            "safety_status": eff_safety.value,
+                            "alert_stage": ev.alert_stage,
+                            "route_version": route_version,
+                            "obstruction_score": ev.obstruction_score,
+                            "eta_sec": ev.eta_sec,
+                            "last_alert_id": alert_id,
+                            "acknowledged": existing_ack,
+                            "acknowledged_at": existing_ack_at,
+                            "is_simulated": is_sim,
+                            "simulation_run_id": eff_sim_run_id if is_sim else None,
+                            "timestamp": calc_completed_iso,
+                            "updated_at": calc_completed_iso,
+                        }
+                    },
+                    upsert=True,
+                )
                 telemetry_event = ws_manager.build_event(
                     event="DRIVER_TELEMETRY_UPDATE",
                     emergency_id=emergency_id,
@@ -233,7 +365,9 @@ class CorridorService:
                     engine_completed_at=calc_completed_iso,
                     payload={
                         "emergency_type": emg_type.value,
-                        "action": ev.assigned_action.value,
+                        "route_version": route_version,
+                        "action": eff_action.value,
+                        "alert_stage": ev.alert_stage,
                         "action_changed": False,
                         "obstruction_score": ev.obstruction_score,
                         "component_scores": ev.component_scores.model_dump(),
@@ -241,14 +375,14 @@ class CorridorService:
                         "lateral_offset_m": ev.lateral_offset_m,
                         "signed_lateral_offset_m": ev.signed_lateral_offset_m,
                         "eta_seconds": ev.eta_sec,
-                        "safety_status": ev.safety_status.value,
+                        "safety_status": eff_safety.value,
                         "safer_side": ev.safer_side,
-                        "reason": ev.reason,
+                        "reason": eff_reason,
+                        "advisory_message": eff_advisory,
+                        "gps_accuracy_m": ev.gps_accuracy_m,
+                        "directional_guidance_permitted": ev.directional_guidance_permitted,
                         "is_simulated": ev.is_simulated,
-                        "vehicle_location": {
-                            "latitude": ev.latitude,
-                            "longitude": ev.longitude,
-                        },
+                        "vehicle_location": {"latitude": ev.latitude, "longitude": ev.longitude},
                         "vehicle_speed_kmh": ev.speed_kmh,
                         "vehicle_heading": ev.heading,
                         "emergency_location": corridor.smoothed_location.model_dump(),
@@ -277,7 +411,6 @@ class CorridorService:
             else 0.0
         )
 
-        # Broadcast corridor and vehicle summary to Emergency Dashboard & live observers
         corridor_event = ws_manager.build_event(
             event="CORRIDOR_UPDATE",
             emergency_id=emergency_id,
@@ -294,7 +427,7 @@ class CorridorService:
                     "alert_reduction_pct": alert_reduction_pct,
                     "calc_time_ms": calc_time_ms,
                 },
-                "is_simulated": req.is_simulated or bool(simulation_run_id),
+                "is_simulated": is_sim,
             },
         )
         await ws_manager.broadcast_to_emergency(emergency_id, corridor_event)
@@ -319,9 +452,9 @@ class CorridorService:
             },
             websocket_dispatch_latency_ms=ws_dispatch_latency_ms,
             fcm_dispatch_latency_ms=cycle_fcm_latency_ms,
-            simulation_run_id=simulation_run_id,
+            simulation_run_id=eff_sim_run_id if is_sim else simulation_run_id,
             scenario_id=scenario_id,
-            source="simulation" if (req.is_simulated or simulation_run_id) else "live",
+            source="simulation" if is_sim else "live",
         )
 
         return {

@@ -7,12 +7,13 @@ from typing import Optional
 from fastapi import APIRouter, Body, HTTPException
 
 from app.models import AlertAcknowledgeRequest
+from app.security import require_session
 from app.services.alert_service import alert_service
 
 router = APIRouter(prefix="/api/alerts", tags=["Alerts"])
 
 
-@router.get("/{vehicle_id}")
+@router.get("/{vehicle_id}", dependencies=[require_session(allowed_roles=["driver", "emergency", "researcher"], subject_param="vehicle_id")])
 async def get_vehicle_alerts(vehicle_id: str) -> dict:
     try:
         return await alert_service.get_vehicle_alerts(vehicle_id)
@@ -20,7 +21,7 @@ async def get_vehicle_alerts(vehicle_id: str) -> dict:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@router.post("/{vehicle_id}/acknowledge")
+@router.post("/{vehicle_id}/acknowledge", dependencies=[require_session(allowed_roles=["driver", "researcher"], subject_param="vehicle_id")])
 async def acknowledge_vehicle_alert(
     vehicle_id: str,
     req: Optional[AlertAcknowledgeRequest] = Body(default=None),

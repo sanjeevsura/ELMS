@@ -38,6 +38,11 @@ async def test_full_emergency_vehicle_alert_ack_lifecycle(isolated_db):
                 "heading": 90.0,
                 "speed_kmh": 30.0,
                 "location_sharing": True,
+                "gps_accuracy_m": 3.0,
+                "road_geometry_verified": True,
+                "has_curb_or_median_data": True,
+                "left_lane_available": True,
+                "right_lane_available": True,
             },
         )
         assert reg.status_code == 200
@@ -292,6 +297,11 @@ async def test_fcm_token_endpoint_and_high_priority_dispatch_metrics(isolated_db
                     "longitude": v_lon,
                     "heading": 90.0,
                     "speed_kmh": 30.0,
+                    "gps_accuracy_m": 3.0,
+                    "road_geometry_verified": True,
+                    "has_curb_or_median_data": True,
+                    "left_lane_available": True,
+                    "right_lane_available": True,
                 },
             )
             assert reg.status_code == 200

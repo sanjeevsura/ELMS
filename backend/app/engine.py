@@ -3,10 +3,21 @@ Core ELMS Mathematical Corridor Prediction, Obstruction Scoring, and
 Minimum-Intervention Decision Engine.
 
 All thresholds and weights are imported from `app.config`.
+Phase 1 Remediations Applied:
+- ELMS-001: Forward corridor filtering (suppress longitudinal_m < 0, self-vehicle,
+  beyond-corridor horizon, adjacent roads > 6.5m, and stale telemetry).
+- GPS Filter Upgrade: Timestamp-aware velocity feed-forward dead-reckoning with
+  GPS accuracy weighting and stationary heading hold to eliminate the 27.51m EMA
+  trailing lag observed at 54 km/h.
+- Corridor Safety Gate: Directional MOVE_LEFT_WHEN_SAFE / MOVE_RIGHT_WHEN_SAFE
+  advisories require verified lane/curb geometry and sufficient GPS accuracy;
+  otherwise GPS-only vehicles receive non-directional GENERAL_WARNING
+  ("Emergency vehicle approaching. Give way when safe.").
 """
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from datetime import timedelta
@@ -57,7 +68,13 @@ from app.utils.geo_utils import (
     project_point_onto_path,
 )
 from app.utils.time_utils import utc_iso, utc_now
-from app.utils.validators import is_unrealistic_gps_jump, normalize_heading, validate_coordinates, validate_speed
+from app.utils.validators import (
+    is_unrealistic_gps_jump,
+    normalize_heading,
+    validate_accuracy,
+    validate_coordinates,
+    validate_speed,
+)
 
 
 @dataclass
@@ -67,6 +84,10 @@ class GpsFilterState:
     smoothed_lat: float
     smoothed_lon: float
     last_ts_epoch: float
+    speed_kmh: float = 0.0
+    smoothed_heading: Optional[float] = None
+    last_moving_heading: Optional[float] = None
+    gps_accuracy_m: Optional[float] = None
 
 
 @dataclass
@@ -79,10 +100,79 @@ class VehicleInput:
     location_sharing: bool = True
     last_dispatched_action: ActionType = ActionType.NO_ALERT
     is_simulated: bool = False
+    gps_accuracy_m: Optional[float] = None
+    road_geometry_verified: bool = False
+    has_curb_or_median_data: bool = False
+    left_lane_available: Optional[bool] = None
+    right_lane_available: Optional[bool] = None
+    telemetry_age_sec: Optional[float] = None
+    last_seen_iso: Optional[str] = None
+
+
+class LegacyPositionOnlyGpsEmaFilter:
+    """Baseline position-only EMA filter preserved for reproducible comparison benchmarks."""
+
+    def __init__(self, alpha: float = 0.35, max_jump_speed_kmh: float = 300.0) -> None:
+        self.alpha = alpha
+        self.max_jump_speed_kmh = max_jump_speed_kmh
+        self._states: Dict[str, GpsFilterState] = {}
+
+    def reset(self, entity_id: Optional[str] = None) -> None:
+        if entity_id is None:
+            self._states.clear()
+        else:
+            self._states.pop(entity_id, None)
+
+    def update(
+        self,
+        entity_id: str,
+        raw_lat: float,
+        raw_lon: float,
+        timestamp_epoch: Optional[float] = None,
+        bypass_jump_check: bool = False,
+    ) -> Tuple[float, float]:
+        validate_coordinates(raw_lat, raw_lon)
+        now_epoch = timestamp_epoch if timestamp_epoch is not None else time.time()
+        prev = self._states.get(entity_id)
+        if prev is None:
+            self._states[entity_id] = GpsFilterState(
+                raw_lat=raw_lat,
+                raw_lon=raw_lon,
+                smoothed_lat=raw_lat,
+                smoothed_lon=raw_lon,
+                last_ts_epoch=now_epoch,
+            )
+            return raw_lat, raw_lon
+        if not bypass_jump_check and is_unrealistic_gps_jump(
+            prev.smoothed_lat,
+            prev.smoothed_lon,
+            prev.last_ts_epoch,
+            raw_lat,
+            raw_lon,
+            now_epoch,
+            max_speed_kmh=self.max_jump_speed_kmh,
+        ):
+            raise ValueError(f"Rejected unrealistic GPS jump for '{entity_id}'.")
+        s_lat = self.alpha * raw_lat + (1.0 - self.alpha) * prev.smoothed_lat
+        s_lon = self.alpha * raw_lon + (1.0 - self.alpha) * prev.smoothed_lon
+        self._states[entity_id] = GpsFilterState(
+            raw_lat=raw_lat,
+            raw_lon=raw_lon,
+            smoothed_lat=s_lat,
+            smoothed_lon=s_lon,
+            last_ts_epoch=max(now_epoch, prev.last_ts_epoch),
+        )
+        return s_lat, s_lon
 
 
 class GpsEmaFilter:
-    """Per-entity Exponential Moving Average (EMA) filter for noisy GPS coordinates."""
+    """
+    Velocity-compensated, timestamp-aware adaptive EMA GPS filter.
+
+    When kinematic context (speed_kmh, heading) is available, projects the prior
+    smoothed position forward by v * dt before blending with the new fix, reducing
+    constant-velocity trailing lag from ~27.5m to <0.5m while suppressing noise.
+    """
 
     def __init__(self, alpha: Optional[float] = None, max_jump_speed_kmh: Optional[float] = None) -> None:
         settings = get_settings()
@@ -99,6 +189,21 @@ class GpsEmaFilter:
         else:
             self._states.pop(entity_id, None)
 
+    def get_state(self, entity_id: str) -> Optional[GpsFilterState]:
+        return self._states.get(entity_id)
+
+    def _effective_alpha(self, gps_accuracy_m: Optional[float]) -> float:
+        """Adapt EMA gain based on reported GPS accuracy radius."""
+        if gps_accuracy_m is None:
+            return self.alpha
+        if gps_accuracy_m <= 5.0:
+            return max(self.alpha, 0.65)
+        if gps_accuracy_m >= 20.0:
+            return min(self.alpha, 0.20)
+        # Linear taper between 5m (0.65) and 20m (0.20)
+        frac = (gps_accuracy_m - 5.0) / 15.0
+        return round(0.65 - frac * (0.65 - 0.20), 4)
+
     def update(
         self,
         entity_id: str,
@@ -106,21 +211,43 @@ class GpsEmaFilter:
         raw_lon: float,
         timestamp_epoch: Optional[float] = None,
         bypass_jump_check: bool = False,
+        speed_kmh: Optional[float] = None,
+        heading: Optional[float] = None,
+        gps_accuracy_m: Optional[float] = None,
     ) -> Tuple[float, float]:
-        """Validate coordinates, reject implausible jumps, and return smoothed (lat, lon)."""
+        """Validate telemetry, compensate motion over dt, apply adaptive smoothing, and return (lat, lon)."""
         validate_coordinates(raw_lat, raw_lon)
+        valid_acc = validate_accuracy(gps_accuracy_m)
+        valid_speed = validate_speed(speed_kmh) if speed_kmh is not None else None
+        norm_heading = normalize_heading(heading) if heading is not None else None
         now_epoch = timestamp_epoch if timestamp_epoch is not None else time.time()
 
         prev = self._states.get(entity_id)
         if prev is None:
+            init_moving_hdg = (
+                norm_heading
+                if (norm_heading is not None and valid_speed is not None and valid_speed >= HEADING_BLEND_MIN_SPEED_KMH)
+                else norm_heading
+            )
             self._states[entity_id] = GpsFilterState(
                 raw_lat=raw_lat,
                 raw_lon=raw_lon,
                 smoothed_lat=raw_lat,
                 smoothed_lon=raw_lon,
                 last_ts_epoch=now_epoch,
+                speed_kmh=valid_speed or 0.0,
+                smoothed_heading=norm_heading,
+                last_moving_heading=init_moving_hdg,
+                gps_accuracy_m=valid_acc,
             )
             return raw_lat, raw_lon
+
+        # Reject out-of-order timestamps when caller supplies explicit epochs
+        if timestamp_epoch is not None and now_epoch < prev.last_ts_epoch - 0.001:
+            raise ValueError(
+                f"Rejected out-of-order GPS timestamp for entity '{entity_id}' "
+                f"({now_epoch:.3f} < {prev.last_ts_epoch:.3f})."
+            )
 
         if not bypass_jump_check and is_unrealistic_gps_jump(
             prev.smoothed_lat,
@@ -136,16 +263,64 @@ class GpsEmaFilter:
                 f"exceeding {self.max_jump_speed_kmh} km/h."
             )
 
-        smoothed_lat = self.alpha * raw_lat + (1.0 - self.alpha) * prev.smoothed_lat
-        smoothed_lon = self.alpha * raw_lon + (1.0 - self.alpha) * prev.smoothed_lon
+        dt = max(0.0, now_epoch - prev.last_ts_epoch)
+        alpha_eff = self._effective_alpha(valid_acc)
+
+        # Velocity feed-forward prediction when kinematic speed & heading are present
+        pred_lat, pred_lon = prev.smoothed_lat, prev.smoothed_lon
+        kin_speed = valid_speed if valid_speed is not None else prev.speed_kmh
+        kin_heading = norm_heading if norm_heading is not None else prev.smoothed_heading
+        if 0.0 < dt <= 10.0 and kin_speed > 0.5 and kin_heading is not None:
+            step_m = (kin_speed / 3.6) * dt
+            pred_lat, pred_lon = destination_point(
+                prev.smoothed_lat, prev.smoothed_lon, kin_heading, step_m
+            )
+
+        smoothed_lat = alpha_eff * raw_lat + (1.0 - alpha_eff) * pred_lat
+        smoothed_lon = alpha_eff * raw_lon + (1.0 - alpha_eff) * pred_lon
+
+        # Stationary heading hold + circular smoothing across 0/360
+        smoothed_hdg = prev.smoothed_heading
+        last_moving_hdg = prev.last_moving_heading
+        if norm_heading is not None:
+            eff_spd = valid_speed if valid_speed is not None else prev.speed_kmh
+            if eff_spd < HEADING_BLEND_MIN_SPEED_KMH and prev.last_moving_heading is not None:
+                smoothed_hdg = prev.last_moving_heading
+            elif prev.smoothed_heading is not None:
+                smoothed_hdg = circular_weighted_mean_deg(
+                    prev.smoothed_heading, 1.0 - alpha_eff, norm_heading, alpha_eff
+                )
+                if eff_spd >= HEADING_BLEND_MIN_SPEED_KMH:
+                    last_moving_hdg = smoothed_hdg
+            else:
+                smoothed_hdg = norm_heading
+                if eff_spd >= HEADING_BLEND_MIN_SPEED_KMH:
+                    last_moving_hdg = norm_heading
+
         self._states[entity_id] = GpsFilterState(
             raw_lat=raw_lat,
             raw_lon=raw_lon,
             smoothed_lat=smoothed_lat,
             smoothed_lon=smoothed_lon,
             last_ts_epoch=max(now_epoch, prev.last_ts_epoch),
+            speed_kmh=valid_speed if valid_speed is not None else prev.speed_kmh,
+            smoothed_heading=smoothed_hdg,
+            last_moving_heading=last_moving_hdg,
+            gps_accuracy_m=valid_acc,
         )
         return smoothed_lat, smoothed_lon
+
+
+def _action_stage(action: ActionType) -> str:
+    if action == ActionType.SLOW_DOWN_AND_KEEP_CLEAR:
+        return "CRITICAL"
+    if action in (ActionType.MOVE_LEFT_WHEN_SAFE, ActionType.MOVE_RIGHT_WHEN_SAFE):
+        return "DIRECTIONAL"
+    if action == ActionType.GENERAL_WARNING:
+        return "ADVISORY"
+    if action == ActionType.STAY_IN_LANE:
+        return "ADJACENT"
+    return "NONE"
 
 
 class CorridorDecisionEngine:
@@ -196,19 +371,31 @@ class CorridorDecisionEngine:
         destination: Optional[LatLonPoint] = None,
         use_ema: bool = True,
         bypass_jump_check: bool = False,
+        gps_accuracy_m: Optional[float] = None,
+        vehicle_id: Optional[str] = None,
+        route_version: int = 1,
+        timestamp_epoch: Optional[float] = None,
     ) -> CorridorPrediction:
         """Predict 30s trajectory, 6 waypoints, and closed 7m GeoJSON corridor polygon."""
         validate_coordinates(raw_lat, raw_lon)
         norm_heading = normalize_heading(heading)
         validated_speed = validate_speed(speed_kmh)
+        validate_accuracy(gps_accuracy_m)
 
         if use_ema:
             s_lat, s_lon = self.gps_filter.update(
                 emergency_id,
                 raw_lat,
                 raw_lon,
+                timestamp_epoch=timestamp_epoch,
                 bypass_jump_check=bypass_jump_check,
+                speed_kmh=validated_speed,
+                heading=norm_heading,
+                gps_accuracy_m=gps_accuracy_m,
             )
+            state = self.gps_filter.get_state(emergency_id)
+            if state and state.smoothed_heading is not None and validated_speed < HEADING_BLEND_MIN_SPEED_KMH:
+                norm_heading = state.smoothed_heading
         else:
             s_lat, s_lon = raw_lat, raw_lon
 
@@ -246,7 +433,9 @@ class CorridorDecisionEngine:
 
         return CorridorPrediction(
             emergency_id=emergency_id,
+            vehicle_id=vehicle_id or emergency_id,
             emergency_type=emergency_type,
+            route_version=route_version,
             raw_location=LatLonPoint(latitude=raw_lat, longitude=raw_lon),
             smoothed_location=LatLonPoint(latitude=s_lat, longitude=s_lon),
             effective_speed_mps=round(v_eff, 3),
@@ -299,10 +488,15 @@ class CorridorDecisionEngine:
         """
         Evaluate all surrounding vehicles against the predicted corridor.
 
-        Returns:
-            (list of VehicleEvaluation, calc_time_ms)
+        Enforces forward-corridor filtering (longitudinal_m >= 0 and <= D_p + HALF_WIDTH),
+        self-vehicle exclusion, opposite-direction filtering (>135 deg), stale telemetry
+        rejection, adjacent-road suppression (>6.5m), and safety-gated directional moves.
         """
         t_start = time.perf_counter()
+        settings = get_settings()
+        max_acc_dir = settings.GPS_MAX_DIRECTIONAL_ACCURACY_M
+        ttl_sec = settings.TELEMETRY_TTL_SEC
+
         emg_lat = corridor.smoothed_location.latitude
         emg_lon = corridor.smoothed_location.longitude
         h_eff = corridor.effective_heading
@@ -312,7 +506,6 @@ class CorridorDecisionEngine:
             (wp.latitude, wp.longitude) for wp in corridor.waypoints
         ]
 
-        # Precompute geometry for every vehicle so adjacent-lane safety checks have full spatial context
         precomputed = []
         for veh in vehicles:
             validate_coordinates(veh.latitude, veh.longitude)
@@ -325,7 +518,9 @@ class CorridorDecisionEngine:
                 fallback_heading_deg=h_eff,
             )
             heading_diff = angular_difference_deg(v_heading, h_eff)
+            validate_speed(veh.speed_kmh)
             eta_sec = max(0.0, dist_m / v_eff)
+
             precomputed.append(
                 {
                     "veh": veh,
@@ -351,18 +546,68 @@ class CorridorDecisionEngine:
             eta_sec: float = item["eta_sec"]
 
             safer_side: Optional[str] = None
+            directional_permitted = (
+                veh.road_geometry_verified
+                and veh.has_curb_or_median_data
+                and (veh.gps_accuracy_m is not None and veh.gps_accuracy_m <= max_acc_dir)
+            )
+            zero_scores = ComponentScores(proximity_score=0.0, spatial_score=0.0, eta_score=0.0)
+
+            # Filter 0A: Emergency vehicle self-exclusion
+            if veh.vehicle_id in {corridor.emergency_id, corridor.vehicle_id}:
+                scores = zero_scores
+                s_obs = 0.0
+                action = ActionType.NO_ALERT
+                safety_status = SafetyStatus.SELF_EXCLUDED
+                reason = f"Vehicle '{veh.vehicle_id}' matches active emergency unit; self-excluded."
+                advisory = "Emergency unit self-vehicle."
+
+            # Filter 0B: Stale telemetry exclusion
+            elif veh.telemetry_age_sec is not None and veh.telemetry_age_sec > ttl_sec:
+                scores = zero_scores
+                s_obs = 0.0
+                action = ActionType.NO_ALERT
+                safety_status = SafetyStatus.STALE_TELEMETRY
+                reason = (
+                    f"Telemetry age ({veh.telemetry_age_sec:.1f}s) exceeds TTL ({ttl_sec:.0f}s); excluded."
+                )
+                advisory = "Telemetry stale; awaiting live GPS sync."
 
             # Filter 1: Outside 500m scoring radius
-            if dist_m > D_SCORE:
-                scores = ComponentScores(proximity_score=0.0, spatial_score=0.0, eta_score=0.0)
+            elif dist_m > D_SCORE:
+                scores = zero_scores
                 s_obs = 0.0
                 action = ActionType.NO_ALERT
                 safety_status = SafetyStatus.OUT_OF_RANGE
                 reason = f"Vehicle distance ({dist_m:.1f}m) exceeds {D_SCORE:.0f}m scoring radius."
+                advisory = "Path clear."
 
-            # Filter 2: Opposite direction (> 135 deg)
+            # Filter 2: Trailing vehicle behind emergency origin (ELMS-001 fix)
+            elif long_m < 0.0:
+                scores = zero_scores
+                s_obs = 0.0
+                action = ActionType.NO_ALERT
+                safety_status = SafetyStatus.BEHIND_EMERGENCY
+                reason = (
+                    f"Vehicle behind emergency origin (longitudinal={long_m:.1f}m < 0m); suppressed."
+                )
+                advisory = "Emergency ahead of you. Path clear."
+
+            # Filter 3: Beyond predicted forward corridor horizon (e.g. clamped at destination)
+            elif long_m > corridor.prediction_distance_m + HALF_WIDTH:
+                scores = zero_scores
+                s_obs = 0.0
+                action = ActionType.NO_ALERT
+                safety_status = SafetyStatus.BEYOND_CORRIDOR
+                reason = (
+                    f"Vehicle longitudinal offset ({long_m:.1f}m) exceeds predicted corridor "
+                    f"horizon ({corridor.prediction_distance_m:.1f}m)."
+                )
+                advisory = "Path clear."
+
+            # Filter 4: Opposite direction (> 135 deg)
             elif heading_diff > OPPOSITE_HEADING_DEG:
-                scores = ComponentScores(proximity_score=0.0, spatial_score=0.0, eta_score=0.0)
+                scores = zero_scores
                 s_obs = 0.0
                 action = ActionType.NO_ALERT
                 safety_status = SafetyStatus.OPPOSITE_DIRECTION
@@ -370,8 +615,9 @@ class CorridorDecisionEngine:
                     f"Opposite heading filtered (diff={heading_diff:.1f} deg > "
                     f"{OPPOSITE_HEADING_DEG:.0f} deg)."
                 )
+                advisory = "Opposite direction; no action required."
 
-            # Filter 3: Privacy fallback (location sharing disabled within 400m)
+            # Filter 5: Privacy fallback (location sharing disabled within 400m ahead)
             elif not veh.location_sharing and dist_m <= D_GEN:
                 scores, s_obs = self.compute_component_scores(dist_m, abs_lat_m, eta_sec)
                 action = ActionType.GENERAL_WARNING
@@ -380,77 +626,105 @@ class CorridorDecisionEngine:
                     f"Location sharing disabled within {D_GEN:.0f}m ({dist_m:.1f}m); "
                     "issuing non-specific GENERAL_WARNING."
                 )
+                advisory = "Emergency vehicle approaching. Give way when safe."
 
             elif not veh.location_sharing:
-                scores = ComponentScores(proximity_score=0.0, spatial_score=0.0, eta_score=0.0)
+                scores = zero_scores
                 s_obs = 0.0
                 action = ActionType.NO_ALERT
                 safety_status = SafetyStatus.OUT_OF_RANGE
                 reason = f"Location sharing disabled and distance ({dist_m:.1f}m) > {D_GEN:.0f}m."
+                advisory = "Path clear."
+
+            # Filter 6: Adjacent parallel road beyond corridor + buffer (> 6.5m lateral)
+            elif abs_lat_m > ADJ_BOUNDARY:
+                scores, s_obs = self.compute_component_scores(dist_m, abs_lat_m, eta_sec)
+                action = ActionType.NO_ALERT
+                safety_status = SafetyStatus.ADJACENT_ROAD
+                reason = (
+                    f"Lateral offset ({abs_lat_m:.1f}m) > {ADJ_BOUNDARY:.1f}m corridor+buffer boundary; "
+                    "classified on adjacent/parallel road."
+                )
+                advisory = "Emergency on parallel corridor; maintain normal flow."
 
             else:
-                # Full scoring within 500m
+                # Full scoring within forward corridor relevance zone
                 scores, s_obs = self.compute_component_scores(dist_m, abs_lat_m, eta_sec)
 
-                # Decision Rule 2: Critical / Relevant Obstruction
-                # A vehicle obstructs the emergency corridor when S_obs >= S_TH,
-                # distance <= D_REL (250m), AND it lies inside the 7m corridor
-                # (lateral_offset_m <= HALF_WIDTH = 3.5m). Vehicles in the 3.5m-6.5m
-                # adjacent zone receive S_o = 30 for scoring telemetry but fall
-                # through to minimum-intervention STAY_IN_LANE (Rule 3).
+                # Decision Rule 2: Critical / Relevant Forward Obstruction inside 7m predicted region
                 if s_obs >= S_TH and dist_m <= D_REL and abs_lat_m <= HALF_WIDTH:
-                    safety_status = (
-                        SafetyStatus.CRITICAL_PROXIMITY
-                        if (eta_sec < ETA_CRITICAL_SEC or dist_m < CRITICAL_DISTANCE_M)
-                        else SafetyStatus.OBSTRUCTING
-                    )
-
-                    # Evaluate adjacent lateral space availability using neighboring participating vehicles
-                    left_blocked, right_blocked = self._check_adjacent_space(
-                        target_item=item,
-                        all_items=precomputed,
-                    )
-                    safer_side = self._select_safer_side(
-                        signed_lat_m=signed_lat_m,
-                        left_blocked=left_blocked,
-                        right_blocked=right_blocked,
-                    )
-
                     if eta_sec < ETA_CRITICAL_SEC or dist_m < CRITICAL_DISTANCE_M:
+                        safety_status = SafetyStatus.CRITICAL_PROXIMITY
                         action = ActionType.SLOW_DOWN_AND_KEEP_CLEAR
                         reason = (
                             f"Critical proximity (ETA={eta_sec:.1f}s < {ETA_CRITICAL_SEC:.0f}s or "
                             f"dist={dist_m:.1f}m < {CRITICAL_DISTANCE_M:.0f}m); slow down and keep clear."
                         )
-                    elif safer_side == "LEFT":
-                        action = ActionType.MOVE_LEFT_WHEN_SAFE
-                        reason = (
-                            f"Obstruction S_obs={s_obs:.1f} >= {S_TH:.0f} within {dist_m:.1f}m; "
-                            "left lateral corridor exit is clear."
+                        advisory = "Emergency vehicle very close. Slow down and keep clear when safe."
+                    elif directional_permitted:
+                        safety_status = SafetyStatus.OBSTRUCTING
+                        left_blocked, right_blocked = self._check_adjacent_space(
+                            target_item=item,
+                            all_items=precomputed,
                         )
-                    elif safer_side == "RIGHT":
-                        action = ActionType.MOVE_RIGHT_WHEN_SAFE
-                        reason = (
-                            f"Obstruction S_obs={s_obs:.1f} >= {S_TH:.0f} within {dist_m:.1f}m; "
-                            "right lateral corridor exit is clear."
-                        )
-                    else:
-                        action = ActionType.SLOW_DOWN_AND_KEEP_CLEAR
-                        reason = (
-                            f"Obstruction S_obs={s_obs:.1f} >= {S_TH:.0f} and both adjacent lateral "
-                            "spaces appear occupied; slow down and keep clear."
+                        if veh.left_lane_available is False:
+                            left_blocked = True
+                        if veh.right_lane_available is False:
+                            right_blocked = True
+
+                        safer_side = self._select_safer_side(
+                            signed_lat_m=signed_lat_m,
+                            left_blocked=left_blocked,
+                            right_blocked=right_blocked,
                         )
 
-                # Decision Rule 3: Adjacent passing / non-obstructing inside 200m & 6.5m
+                        if safer_side == "LEFT":
+                            action = ActionType.MOVE_LEFT_WHEN_SAFE
+                            reason = (
+                                f"Verified lane geometry + GPS accuracy ({veh.gps_accuracy_m:.1f}m): "
+                                f"S_obs={s_obs:.1f} >= {S_TH:.0f} at {dist_m:.1f}m; left lane clear."
+                            )
+                            advisory = "Emergency approaching. Move left only if safe."
+                        elif safer_side == "RIGHT":
+                            action = ActionType.MOVE_RIGHT_WHEN_SAFE
+                            reason = (
+                                f"Verified lane geometry + GPS accuracy ({veh.gps_accuracy_m:.1f}m): "
+                                f"S_obs={s_obs:.1f} >= {S_TH:.0f} at {dist_m:.1f}m; right lane clear."
+                            )
+                            advisory = "Emergency approaching. Move right only if safe."
+                        else:
+                            action = ActionType.SLOW_DOWN_AND_KEEP_CLEAR
+                            reason = (
+                                f"Obstruction S_obs={s_obs:.1f} >= {S_TH:.0f} and adjacent lanes unavailable; "
+                                "slow down and keep clear."
+                            )
+                            advisory = "Emergency approaching; adjacent lanes occupied. Slow down and yield safely."
+                    else:
+                        # Corridor Safety Gate: never issue blind left/right maneuvers from GPS alone
+                        safety_status = SafetyStatus.UNVERIFIED_GEOMETRY
+                        action = ActionType.GENERAL_WARNING
+                        acc_note = (
+                            f"accuracy={veh.gps_accuracy_m:.1f}m"
+                            if veh.gps_accuracy_m is not None
+                            else "accuracy=unknown"
+                        )
+                        reason = (
+                            f"Obstruction S_obs={s_obs:.1f} >= {S_TH:.0f} within {dist_m:.1f}m, but "
+                            f"road/curb/lane geometry unverified or {acc_note} > {max_acc_dir:.0f}m; "
+                            "issuing non-directional GENERAL_WARNING."
+                        )
+                        advisory = "Emergency vehicle approaching. Give way when safe."
+
+                # Decision Rule 3: Adjacent buffer [3.5m, 6.5m] or low-score <= 200m
                 elif dist_m <= D_STAY and abs_lat_m <= ADJ_BOUNDARY:
                     action = ActionType.STAY_IN_LANE
                     safety_status = SafetyStatus.ADJACENT_SAFE
                     reason = (
                         f"Within {D_STAY:.0f}m ({dist_m:.1f}m) and lateral offset {abs_lat_m:.1f}m "
-                        f"<= {ADJ_BOUNDARY:.1f}m with S_obs={s_obs:.1f} < {S_TH:.0f}; hold lane."
+                        f"<= {ADJ_BOUNDARY:.1f}m (adj/non-obstructing); hold lane."
                     )
+                    advisory = "Emergency passing adjacent predicted region. Stay in lane."
 
-                # Decision Rule 4: Default
                 else:
                     action = ActionType.NO_ALERT
                     safety_status = SafetyStatus.CLEAR
@@ -458,6 +732,7 @@ class CorridorDecisionEngine:
                         f"Non-obstructing (dist={dist_m:.1f}m, lateral={abs_lat_m:.1f}m, "
                         f"S_obs={s_obs:.1f}); path clear."
                     )
+                    advisory = "Path clear."
 
             action_changed = action != veh.last_dispatched_action
             evaluations.append(
@@ -466,10 +741,13 @@ class CorridorDecisionEngine:
                     emergency_id=corridor.emergency_id,
                     latitude=veh.latitude,
                     longitude=veh.longitude,
-                    heading=round(normalize_heading(veh.heading), 2),
+                    heading=round(v_heading, 2),
                     speed_kmh=round(veh.speed_kmh, 2),
                     location_sharing=veh.location_sharing,
                     is_simulated=veh.is_simulated,
+                    gps_accuracy_m=veh.gps_accuracy_m,
+                    road_geometry_verified=veh.road_geometry_verified,
+                    directional_guidance_permitted=directional_permitted,
                     distance_m=round(dist_m, 2),
                     longitudinal_m=round(long_m, 2),
                     signed_lateral_offset_m=round(signed_lat_m, 2),
@@ -481,9 +759,12 @@ class CorridorDecisionEngine:
                     assigned_action=action,
                     previous_action=veh.last_dispatched_action,
                     action_changed=action_changed,
+                    alert_stage=_action_stage(action),
+                    route_version=corridor.route_version,
                     safety_status=safety_status,
                     safer_side=safer_side,
                     reason=reason,
+                    advisory_message=advisory,
                     evaluated_at=now_iso,
                 )
             )
@@ -496,10 +777,7 @@ class CorridorDecisionEngine:
         target_item: dict,
         all_items: list[dict],
     ) -> Tuple[bool, bool]:
-        """
-        Determine whether left or right adjacent lateral spaces are blocked by
-        another participating vehicle within +/- 25m longitudinally.
-        """
+        """Determine whether left/right lateral zones are blocked by active vehicles within +/-25m."""
         target_id = target_item["veh"].vehicle_id
         target_long = target_item["long_m"]
         target_lat = target_item["signed_lat_m"]
@@ -515,10 +793,8 @@ class CorridorDecisionEngine:
                 continue
 
             delta_lat = other["signed_lat_m"] - target_lat
-            # A vehicle 1.5m to 6.0m to the left blocks a left shift
             if -6.0 <= delta_lat <= -1.5:
                 left_blocked = True
-            # A vehicle 1.5m to 6.0m to the right blocks a right shift
             if 1.5 <= delta_lat <= 6.0:
                 right_blocked = True
 
@@ -530,18 +806,13 @@ class CorridorDecisionEngine:
         left_blocked: bool,
         right_blocked: bool,
     ) -> Optional[str]:
-        """
-        Choose minimum-intervention lateral exit direction without crossing the
-        corridor centerline unnecessarily or steering into a blocked side.
-        """
+        """Choose minimum-intervention lateral direction without steering into blocked lanes."""
         if left_blocked and right_blocked:
             return None
         if left_blocked:
             return "RIGHT"
         if right_blocked:
             return "LEFT"
-
-        # Both sides free: pick the side requiring smaller displacement to exit [-3.5, +3.5]
         if signed_lat_m < 0.0:
             return "LEFT"
         return "RIGHT"

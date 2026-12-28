@@ -1,18 +1,12 @@
 """
-Asynchronous MongoDB connection manager using Motor.
-
-Collections:
-- emergencies
-- vehicles
-- alerts
-- metrics
-- acknowledgements
-- simulation_runs
+Asynchronous MongoDB connection manager using Motor with bounded timeouts,
+controlled cooldown reconnection, and strict readiness tracking.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Optional
 
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
@@ -32,6 +26,10 @@ class DatabaseManager:
         self.connected: bool = False
         self.last_error: Optional[str] = None
         self.indexes_initialized: bool = False
+        self.is_mock_client: bool = False
+        self._last_reconnect_attempt: float = 0.0
+        self._target_uri: Optional[str] = None
+        self._target_db: Optional[str] = None
 
     async def connect(
         self,
@@ -39,20 +37,27 @@ class DatabaseManager:
         db_name: Optional[str] = None,
         client_override: Optional[Any] = None,
     ) -> bool:
-        """Connect to MongoDB and initialize required indexes."""
+        """Connect to MongoDB and initialize required indexes within bounded timeouts."""
         settings = get_settings()
         target_uri = uri or settings.MONGODB_URI
         target_db = db_name or settings.DATABASE_NAME
+        self._target_uri = target_uri
+        self._target_db = target_db
+        self._last_reconnect_attempt = time.monotonic()
+
+        timeout_ms = max(500, int(settings.DB_TIMEOUT_MS))
 
         try:
             if client_override is not None:
                 self.client = client_override
+                self.is_mock_client = True
             else:
+                self.is_mock_client = False
                 self.client = AsyncIOMotorClient(
                     target_uri,
-                    serverSelectionTimeoutMS=3000,
-                    connectTimeoutMS=3000,
-                    socketTimeoutMS=5000,
+                    serverSelectionTimeoutMS=timeout_ms,
+                    connectTimeoutMS=timeout_ms,
+                    socketTimeoutMS=max(timeout_ms * 2, 3000),
                     maxPoolSize=50,
                 )
 
@@ -65,6 +70,7 @@ class DatabaseManager:
             return True
         except Exception as exc:
             self.connected = False
+            self.indexes_initialized = False
             self.last_error = str(exc)
             logger.error("MongoDB connection failed (%s): %s", target_uri, exc)
             return False
@@ -84,7 +90,19 @@ class DatabaseManager:
 
         await self.db.vehicles.create_index([("vehicle_id", ASCENDING)], unique=True, name="vehicles_id_unique")
         await self.db.vehicles.create_index([("last_seen", DESCENDING)], name="vehicles_last_seen")
-        await self.db.vehicles.create_index([("is_simulated", ASCENDING)], name="vehicles_is_simulated")
+        await self.db.vehicles.create_index([("last_seen_epoch", DESCENDING)], name="vehicles_last_seen_epoch")
+        await self.db.vehicles.create_index([("is_simulated", ASCENDING), ("simulation_run_id", ASCENDING)], name="vehicles_sim_namespace")
+
+        # Mission-scoped alert state ledger (ELMS-002 fix)
+        await self.db.vehicle_emergency_states.create_index(
+            [("emergency_id", ASCENDING), ("vehicle_id", ASCENDING)],
+            unique=True,
+            name="ves_emergency_vehicle_unique",
+        )
+        await self.db.vehicle_emergency_states.create_index(
+            [("vehicle_id", ASCENDING), ("updated_at", DESCENDING)],
+            name="ves_vehicle_updated",
+        )
 
         await self.db.alerts.create_index([("alert_id", ASCENDING)], unique=True, name="alerts_id_unique")
         await self.db.alerts.create_index([("vehicle_id", ASCENDING), ("created_at", DESCENDING)], name="alerts_vehicle_created")
@@ -100,18 +118,33 @@ class DatabaseManager:
         self.indexes_initialized = True
 
     async def ping(self) -> bool:
-        """Verify active MongoDB connectivity."""
+        """Verify active MongoDB connectivity and attempt cooldown-throttled recovery if disconnected."""
+        settings = get_settings()
         if self.db is None:
+            now = time.monotonic()
+            if (
+                self._target_uri
+                and now - self._last_reconnect_attempt >= settings.DB_RECONNECT_COOLDOWN_SEC
+            ):
+                return await self.connect(uri=self._target_uri, db_name=self._target_db)
             self.connected = False
             return False
         try:
             await self.db.command("ping")
+            if not self.indexes_initialized:
+                await self.ensure_indexes()
             self.connected = True
             self.last_error = None
             return True
         except Exception as exc:
             self.connected = False
             self.last_error = str(exc)
+            now = time.monotonic()
+            if (
+                not self.is_mock_client
+                and now - self._last_reconnect_attempt >= settings.DB_RECONNECT_COOLDOWN_SEC
+            ):
+                return await self.connect(uri=self._target_uri, db_name=self._target_db)
             return False
 
     async def disconnect(self) -> None:
@@ -124,6 +157,7 @@ class DatabaseManager:
         self.db = None
         self.connected = False
         self.indexes_initialized = False
+        self.is_mock_client = False
         logger.info("MongoDB connection closed.")
 
     def require_db(self) -> AsyncIOMotorDatabase:

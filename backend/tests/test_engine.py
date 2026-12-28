@@ -159,11 +159,35 @@ def test_minimum_intervention_decisions_and_dedup():
 
     vehicles = [
         VehicleInput("V101", v1_lat, v1_lon, 90.0, 20.0, True, ActionType.NO_ALERT),
-        VehicleInput("V102", v2_lat, v2_lon, 90.0, 30.0, True, ActionType.NO_ALERT),
+        VehicleInput(
+            "V102",
+            v2_lat,
+            v2_lon,
+            90.0,
+            30.0,
+            True,
+            ActionType.NO_ALERT,
+            gps_accuracy_m=3.0,
+            road_geometry_verified=True,
+            has_curb_or_median_data=True,
+            left_lane_available=True,
+            right_lane_available=True,
+        ),
         VehicleInput("V103", v3_lat, v3_lon, 90.0, 40.0, True, ActionType.NO_ALERT),
         VehicleInput("V104", v4_lat, v4_lon, 270.0, 40.0, True, ActionType.NO_ALERT),
         VehicleInput("V105", v5_lat, v5_lon, 90.0, 30.0, False, ActionType.NO_ALERT),
-        VehicleInput("V106", v6_lat, v6_lon, 90.0, 30.0, True, ActionType.NO_ALERT),
+        VehicleInput(
+            "V106",
+            v6_lat,
+            v6_lon,
+            90.0,
+            30.0,
+            True,
+            ActionType.NO_ALERT,
+            gps_accuracy_m=3.0,
+            road_geometry_verified=True,
+            has_curb_or_median_data=True,
+        ),
         VehicleInput("V106L", v6_left_lat, v6_left_lon, 90.0, 30.0, True, ActionType.NO_ALERT),
         VehicleInput("V106R", v6_right_lat, v6_right_lon, 90.0, 30.0, True, ActionType.NO_ALERT),
     ]
@@ -193,7 +217,18 @@ def test_minimum_intervention_decisions_and_dedup():
 
     # Deduplication check: re-evaluating when last_dispatched_action matches must report action_changed=False
     v2_same = VehicleInput(
-        "V102", v2_lat, v2_lon, 90.0, 30.0, True, ActionType.MOVE_LEFT_WHEN_SAFE
+        "V102",
+        v2_lat,
+        v2_lon,
+        90.0,
+        30.0,
+        True,
+        ActionType.MOVE_LEFT_WHEN_SAFE,
+        gps_accuracy_m=3.0,
+        road_geometry_verified=True,
+        has_curb_or_median_data=True,
+        left_lane_available=True,
+        right_lane_available=True,
     )
     evals_2, _ = eng.evaluate_vehicles(corridor, [v2_same])
     assert evals_2[0].assigned_action == ActionType.MOVE_LEFT_WHEN_SAFE
