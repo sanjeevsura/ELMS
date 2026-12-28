@@ -165,6 +165,107 @@ void main() {
     },
   );
 
+  testWidgets('Archive never marks an unconfirmed receipt acknowledged', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    const id = 'ALT-ABCDEF123456';
+    final ws = FakeDriverWsService();
+    var reply = <String, dynamic>{
+      'status': 'acknowledged',
+      'alert_id': 'ALT-OTHER',
+    };
+    final controller = DriverController(
+      wsService: ws,
+      audioHapticService: FakeAudioHapticService(),
+      pushService: WebSocketPushNotificationService(),
+      apiClient: DriverApiClient(
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/acknowledge')) {
+            expect(jsonDecode(request.body)['alert_id'], id);
+            return http.Response(jsonEncode(reply), 200);
+          }
+          return http.Response('{}', 200);
+        }),
+      ),
+    );
+    await controller.initialize();
+    final now = DateTime.now().toUtc();
+    ws.testEvents.add({
+      'event': 'TARGETED_ALERT',
+      'vehicle_id': 'V102',
+      'emergency_id': 'AMB001',
+      'timestamp': now.toIso8601String(),
+      'payload': {
+        'action': 'GENERAL_WARNING',
+        'action_changed': true,
+        'alert_id': id,
+        'guidance_valid_until': now
+            .add(const Duration(seconds: 5))
+            .toIso8601String(),
+        'is_simulated': true,
+      },
+    });
+    await tester.pumpAndSettle();
+    expect(controller.history.single.acknowledged, isFalse);
+    await controller.acknowledgeCurrentAlert();
+    expect(controller.state.acknowledged, isFalse);
+    expect(controller.history.single.acknowledged, isFalse);
+    reply = {};
+    await controller.acknowledgeCurrentAlert();
+    expect(controller.history.single.acknowledged, isFalse);
+    reply = {'status': 'acknowledged', 'alert_id': id, 'ack_roundtrip_ms': 15};
+    await controller.acknowledgeCurrentAlert();
+    expect(controller.state.acknowledged, isTrue);
+    expect(controller.history.single.acknowledged, isTrue);
+    expect(controller.history.single.ackRoundtripMs, 15);
+    controller.dispose();
+  });
+
+  testWidgets(
+    'Archive sync ignores a mismatched identity and correctly clears an empty snapshot',
+    (tester) async {
+      const entry = DriverAlertEntry(
+        alertId: 'ALT-ABCDEF123456',
+        emergencyId: 'AMB001',
+        action: 'GENERAL_WARNING',
+        distanceM: 0,
+        etaSeconds: 0,
+        obstructionScore: 0,
+        safetyStatus: 'WARNING',
+        reason: '',
+        timestamp: '2026-12-28T00:00:00Z',
+      );
+      SharedPreferences.setMockInitialValues({
+        'elms_driver_alert_history': DriverAlertEntry.encodeList([entry]),
+      });
+      String id = 'V999';
+      final controller = DriverController(
+        wsService: FakeDriverWsService(),
+        audioHapticService: FakeAudioHapticService(),
+        pushService: WebSocketPushNotificationService(),
+        apiClient: DriverApiClient(
+          httpClient: MockClient(
+            (request) async => http.Response(
+              jsonEncode({'vehicle_id': id, 'history': []}),
+              200,
+            ),
+          ),
+        ),
+      );
+      await controller.initialize();
+      expect(controller.history.single.alertId, entry.alertId);
+      await controller.syncAlertHistory();
+      expect(controller.history.single.alertId, entry.alertId);
+      id = 'V102';
+      await controller.syncAlertHistory();
+      expect(controller.history, isEmpty);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('elms_driver_alert_history'), '[]');
+      controller.dispose();
+    },
+  );
+
   test(
     'GPS timestamp is sent unchanged instead of replacing it with request time',
     () async {

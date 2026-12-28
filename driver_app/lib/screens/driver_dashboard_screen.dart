@@ -579,8 +579,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                       borderRadius: BorderRadius.circular(8),
                     ),
                   ),
-                  onPressed: () =>
-                      AlertHistorySheet.show(context, ctrl.history),
+                  onPressed: AlertHistorySheet.canReview(ctrl)
+                      ? () => AlertHistorySheet.show(context, ctrl)
+                      : null,
                   icon: const Icon(Icons.history, size: 15),
                   label: Text(
                     '${ctrl.history.length}',

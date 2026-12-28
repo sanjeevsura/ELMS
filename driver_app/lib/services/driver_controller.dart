@@ -380,7 +380,6 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_prefVehicleIdKey, vid);
       // If killed during registration, retry revocation on next secure pairing.
       if (session != null) await prefs.setString(_prefPendingLeaveKey, session);
 
@@ -453,6 +452,17 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       if (session != null && session != _participationId) return;
+      // An archive belongs to the identity that actually joined, never to
+      // an ID merely typed into the form.
+      if (vid != _state.vehicleId) {
+        _ws.disconnect();
+        _state = _state.copyWith(vehicleId: vid, registered: false);
+        _invalidateGuidance('UNAVAILABLE', 'Switching vehicle identity.');
+        _history = [];
+        await _persistHistory();
+        await prefs.setString(_prefVehicleIdKey, vid);
+      }
+      if (session != null && session != _participationId) return;
       _lastGpsObservedAt = observedAt;
       _invalidateGuidance(
         "UNAVAILABLE",
@@ -480,21 +490,33 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> syncAlertHistory() async {
+    final host = _backendHost;
+    final vehicleId = _state.vehicleId;
+    final before = _history.map((entry) => entry.alertId).toSet();
     try {
-      final resp = await _api.fetchAlerts(
-        host: _backendHost,
-        vehicleId: _state.vehicleId,
-      );
-      final rawList = resp['history'] as List<dynamic>? ?? [];
-      final synced = rawList
+      final resp = await _api.fetchAlerts(host: host, vehicleId: vehicleId);
+      if (_backendHost != host ||
+          _state.vehicleId != vehicleId ||
+          resp['vehicle_id'] != vehicleId ||
+          resp['history'] is! List) {
+        return;
+      }
+      final synced = (resp['history'] as List<dynamic>)
           .whereType<Map<String, dynamic>>()
           .map(DriverAlertEntry.fromJson)
           .toList();
-      if (synced.isNotEmpty) {
-        _history = synced;
-        await _persistHistory();
-        notifyListeners();
-      }
+      final syncedIds = synced.map((entry) => entry.alertId).toSet();
+      // Keep just-arrived WS events not included in the server snapshot.
+      _history = [
+        ..._history.where(
+          (entry) =>
+              !before.contains(entry.alertId) &&
+              !syncedIds.contains(entry.alertId),
+        ),
+        ...synced,
+      ].take(50).toList();
+      await _persistHistory();
+      notifyListeners();
     } catch (_) {}
   }
 
@@ -682,7 +704,14 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
         emergencyId: _state.activeEmergencyId,
       );
       final rtt = (resp['ack_roundtrip_ms'] as num?)?.toDouble();
-      final ackAlertId = resp['alert_id'] as String? ?? submittedAlertId;
+      final ackAlertId = resp['alert_id'] as String?;
+      if (ackAlertId != submittedAlertId ||
+          !const {
+            'acknowledged',
+            'already_acknowledged',
+          }.contains(resp['status'])) {
+        throw StateError('Server did not confirm this alert receipt.');
+      }
       if (_state.activeAlertId == submittedAlertId && _state.isActionable) {
         _state = _state.copyWith(acknowledged: true, lastAckRoundtripMs: rtt);
       }
