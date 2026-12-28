@@ -1,0 +1,11 @@
+© OpenStreetMap contributors
+Derived offline map directory from Geofabrik India Southern Zone
+https://download.geofabrik.de/asia/india/southern-zone.html
+Source OSM replication timestamp: 2026-12-27T21:21:36Z
+Source PBF SHA-256: 8114d4bd1043aad645422484541c1727a795af65b923198598cbdfb6c4980893
+This derived directory database is distributed under the Open Database License 1.0.
+https://opendatacommons.org/licenses/odbl/1-0/
+https://www.openstreetmap.org/copyright
+Named map features only; mapped facilities or approximate centers are NOT
+confirmed hospital services, bed capacity, opening hours, road routes or entrances.
+Users should verify destination and facility suitability with dispatch.

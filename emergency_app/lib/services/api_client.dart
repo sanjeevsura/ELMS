@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
 import 'server_endpoint.dart';
+import 'connection_help.dart';
 
 import '../models/elms_models.dart';
 
@@ -93,7 +94,7 @@ class EmergencyApiClient {
         reachable: false,
         dbConnected: false,
         latencyMs: sw.elapsedMilliseconds,
-        message: 'Unreachable: $e',
+        message: operationError(e, host),
       );
     }
   }

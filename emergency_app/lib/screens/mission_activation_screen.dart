@@ -27,9 +27,8 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
       context: context,
       builder: (_) => DestinationPicker(
         initial: _destination,
-        currentPosition: widget.controller.hasKnownPosition
-            ? widget.controller.corridor.emergencyLocation
-            : null,
+        currentPosition: widget.controller.freshDevicePosition,
+        requestCurrentPosition: widget.controller.lookupDevicePosition,
       ),
     );
     if (mounted && selected != null) setState(() => _destination = selected);
@@ -113,6 +112,9 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
 
             Expanded(
               child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
                 padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -196,7 +198,16 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                       ),
                     ),
 
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.tonalIcon(
+                        onPressed: _submitting ? null : _chooseDestination,
+                        icon: const Icon(Icons.search),
+                        label: const Text('Search place or nearby hospital'),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [

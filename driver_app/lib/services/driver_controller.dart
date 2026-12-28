@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'server_endpoint.dart';
+import 'connection_help.dart';
 
 import 'package:flutter/widgets.dart';
 import 'package:latlong2/latlong.dart';
@@ -100,9 +101,10 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
   DateTime? _guidanceDeadline;
   Timer? _guidanceTimer;
   DateTime? _lastGpsObservedAt;
+  DriverLocationSample? _lastDeviceFix;
   bool _locationSyncInFlight = false;
   bool get hasKnownLocation =>
-      !secureMode ||
+      (!secureMode && _state.registered) ||
       (_lastGpsObservedAt != null &&
           DateTime.now().toUtc().difference(_lastGpsObservedAt!) <=
               const Duration(seconds: 15));
@@ -263,6 +265,14 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     if (!ServerEndpoint.validId(id))
       throw ArgumentError('Enter a valid vehicle ID.');
     final sameIdentity = _backendHost == normalized && _state.vehicleId == id;
+    if (sameIdentity && !secure) {
+      _errorMessage = null;
+      if (_wsStatus != DriverWsStatus.connected) {
+        _ws.connect(_backendHost, vehicleId: id);
+      }
+      notifyListeners();
+      return;
+    }
     if (sameIdentity &&
         (!secure || (secureReady && (token == null || token.isEmpty))))
       return;
@@ -275,7 +285,9 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
           !health.dbConnected ||
           !health.authenticationRequired) {
         throw StateError(
-          'Secure server unavailable or authentication not enabled.',
+          health.reachable
+              ? 'Server is not ready for secure pairing. Check authentication and database.'
+              : health.message,
         );
       }
     }
@@ -308,6 +320,8 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     }
     await _location.stopTracking();
     _liveGpsEnabled = false;
+    _lastGpsObservedAt = null;
+    _lastDeviceFix = null;
     _backendHost = normalized;
     _state = _state.copyWith(locationSharing: !secure);
     if (secure)
@@ -391,21 +405,39 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
 
       if (_liveGpsEnabled) {
         try {
-          final sample = await _location.getCurrentPosition();
+          final cached = _lastDeviceFix;
+          final age = cached == null
+              ? null
+              : DateTime.now().toUtc().difference(cached.observedAt.toUtc());
+          final sample =
+              age != null &&
+                  age >= const Duration(seconds: -5) &&
+                  age <= const Duration(seconds: 10)
+              ? cached
+              : await _location.getCurrentPosition();
           if (sample != null) {
             lat = sample.latitude;
             lon = sample.longitude;
             heading = sample.heading;
             speed = sample.speedKmh;
             observedAt = sample.observedAt;
+            _lastDeviceFix = sample;
           }
-        } catch (_) {}
+        } on TimeoutException {
+          throw StateError(
+            'GPS fix timed out. Enable location and retry when parked.',
+          );
+        }
+        if (observedAt == null)
+          throw StateError('Waiting for a fresh GPS fix.');
       }
 
-      if (secureMode &&
+      if ((secureMode || _liveGpsEnabled) &&
           (observedAt == null ||
-              DateTime.now().toUtc().difference(observedAt.toUtc()).inSeconds >
-                  10)) {
+              DateTime.now().toUtc().difference(observedAt.toUtc()) >
+                  const Duration(seconds: 10) ||
+              DateTime.now().toUtc().difference(observedAt.toUtc()) <
+                  const Duration(seconds: -5))) {
         throw StateError('Waiting for a fresh GPS fix.');
       }
       if (session != null && session != _participationId) return;
@@ -482,7 +514,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     } catch (e) {
       if (session != null && session == _participationId)
         await _leaveSecureParticipation();
-      _errorMessage = 'Registration failed: $e';
+      _errorMessage = 'Join not confirmed. ${operationError(e, _backendHost)}';
     } finally {
       _busy = false;
       notifyListeners();
@@ -524,6 +556,8 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     _errorMessage = null;
     if (enabled) {
       _liveGpsEnabled = true;
+      _lastGpsObservedAt = null;
+      _lastDeviceFix = null;
       notifyListeners();
       await _location.startTracking(
         onPosition: (sample) async {
@@ -532,6 +566,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
                   !sample.observedAt.isAfter(_lastGpsObservedAt!)))
             return;
           _lastGpsObservedAt = sample.observedAt;
+          _lastDeviceFix = sample;
           _state = _state.copyWith(
             driverLocation: LatLng(sample.latitude, sample.longitude),
             speedKmh: sample.speedKmh,
@@ -563,7 +598,8 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
                 await _leaveSecureParticipation();
                 return;
               }
-              _errorMessage = 'Location sync failed: $e';
+              _errorMessage =
+                  'Location not synced. ${operationError(e, _backendHost)}';
               notifyListeners();
             } finally {
               _locationSyncInFlight = false;
@@ -621,7 +657,8 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
         observedAt: _lastGpsObservedAt,
       );
     } catch (e) {
-      _errorMessage = 'Failed to update location sharing preference: $e';
+      _errorMessage =
+          'Location sharing not confirmed. ${operationError(e, _backendHost)}';
       notifyListeners();
     }
   }
@@ -632,6 +669,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     if (session != null) _pendingLeaveId = session;
     _liveGpsEnabled = false;
     _lastGpsObservedAt = null;
+    _lastDeviceFix = null;
     _state = _state.copyWith(locationSharing: false, registered: false);
     _invalidateGuidance(
       'OPTED_OUT',
@@ -725,7 +763,8 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
       ];
       await _persistHistory();
     } catch (e) {
-      _errorMessage = 'Acknowledgement failed: $e';
+      _errorMessage =
+          'Receipt not confirmed. ${operationError(e, _backendHost)}';
     } finally {
       _busy = false;
       notifyListeners();

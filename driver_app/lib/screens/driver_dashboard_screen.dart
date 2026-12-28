@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+
+import '../services/driver_ws_service.dart';
 
 import '../models/driver_models.dart';
 import '../services/driver_controller.dart';
@@ -7,6 +10,7 @@ import '../theme/driver_hud_theme.dart';
 import '../widgets/action_banner.dart';
 import '../widgets/alert_history_sheet.dart';
 import '../widgets/driver_connection_badge.dart';
+import '../widgets/driver_place_picker.dart';
 import '../widgets/driver_settings_modal.dart';
 import '../widgets/obstruction_gauge.dart';
 
@@ -22,6 +26,9 @@ class DriverDashboardScreen extends StatefulWidget {
 class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   final MapController _mapController = MapController();
   bool _mapUnavailable = false;
+  bool _followDriver = true;
+  LatLng? _lastMapPosition;
+  LatLng? _previewPoint;
   bool _mapErrorScheduled = false;
   int _mapRetry = 0;
 
@@ -51,12 +58,13 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         !FocusScope.of(context).hasFocus) {
       _vehicleIdController.text = widget.controller.state.vehicleId;
     }
-    try {
-      _mapController.move(
-        widget.controller.state.driverLocation,
-        _mapController.camera.zoom,
-      );
-    } catch (_) {}
+    final position = widget.controller.state.driverLocation;
+    if (_followDriver && _lastMapPosition != position) {
+      _lastMapPosition = position;
+      try {
+        _mapController.move(position, _mapController.camera.zoom);
+      } catch (_) {}
+    }
   }
 
   @override
@@ -75,54 +83,137 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         final ctrl = widget.controller;
         final state = ctrl.state;
 
+        final leading = <Widget>[
+          _buildHeader(context, ctrl, state),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            color: DriverHudColors.surface,
+            child: Text(
+              ctrl.modeLabel,
+              style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700),
+            ),
+          ),
+          if (ctrl.wsStatus != DriverWsStatus.connected && !state.registered)
+            _connectionPrompt(context, ctrl),
+          if (ctrl.secureMode && !state.registered && !ctrl.leavePending)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Text(
+                'Share live GPS only if you choose. Enable GPS, then join to get nearby emergency advisories.',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: DriverHudColors.textSecondary,
+                ),
+              ),
+            ),
+          if (ctrl.errorMessage != null) _buildErrorBar(ctrl),
+        ];
+        final trailing = <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+            child: ActionBanner(
+              state: state,
+              busy: ctrl.busy,
+              onAcknowledge: ctrl.acknowledgeCurrentAlert,
+            ),
+          ),
+          _buildBottomDeck(context, ctrl, state),
+        ];
         return Scaffold(
           backgroundColor: DriverHudColors.background,
           body: SafeArea(
-            child: Column(
-              children: [
-                _buildHeader(context, ctrl, state),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 5,
-                  ),
-                  color: DriverHudColors.surface,
-                  child: Text(
-                    ctrl.modeLabel,
-                    style: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compact =
+                    MediaQuery.viewInsetsOf(context).bottom > 0 ||
+                    constraints.maxHeight < 700;
+                if (compact) {
+                  return SingleChildScrollView(
+                    physics: state.isActionable
+                        ? const ClampingScrollPhysics()
+                        : const BouncingScrollPhysics(
+                            parent: AlwaysScrollableScrollPhysics(),
+                          ),
+                    child: Column(
+                      children: [
+                        ...leading,
+                        if (state.isActionable) trailing.first,
+                        SizedBox(height: 210, child: _buildMap(state)),
+                        if (!state.isActionable) trailing.first,
+                        trailing.last,
+                      ],
                     ),
-                  ),
-                ),
-                if (ctrl.secureMode && !state.registered && !ctrl.leavePending)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                    child: Text(
-                      'Share live GPS only if you choose. Enable GPS, then join to get nearby emergency advisories.',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: DriverHudColors.textSecondary,
-                      ),
-                    ),
-                  ),
-                if (ctrl.errorMessage != null) _buildErrorBar(ctrl),
-                Expanded(child: _buildMap(state)),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-                  child: ActionBanner(
-                    state: state,
-                    busy: ctrl.busy,
-                    onAcknowledge: ctrl.acknowledgeCurrentAlert,
-                  ),
-                ),
-                _buildBottomDeck(context, ctrl, state),
-              ],
+                  );
+                }
+                return Column(
+                  children: [
+                    ...leading,
+                    Expanded(child: _buildMap(state)),
+                    ...trailing,
+                  ],
+                );
+              },
             ),
           ),
         );
       },
+    );
+  }
+
+  Future<void> _openPlaceSearch() async {
+    if (!DriverPlacePicker.permitted(widget.controller)) return;
+    final point = await showDialog<LatLng>(
+      context: context,
+      builder: (_) => DriverPlacePicker(controller: widget.controller),
+    );
+    if (!mounted ||
+        point == null ||
+        !DriverPlacePicker.permitted(widget.controller))
+      return;
+    setState(() {
+      _followDriver = false;
+      _previewPoint = point;
+    });
+    if (point.latitude.abs() <= 85) {
+      try {
+        _mapController.move(point, 15);
+      } catch (_) {}
+    }
+  }
+
+  void _openSettings(BuildContext context, DriverController ctrl) {
+    showDialog<void>(
+      context: context,
+      builder: (_) => DriverSettingsModal(controller: ctrl),
+    );
+  }
+
+  Widget _connectionPrompt(BuildContext context, DriverController ctrl) {
+    return Container(
+      color: DriverHudColors.surfaceElevated,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+      child: Row(
+        children: [
+          const Icon(Icons.link_off, color: DriverHudColors.amber, size: 19),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              ctrl.backendHost == DriverController.defaultHost
+                  ? 'Emulator address only · phone needs server setup'
+                  : 'Connect to ELMS for live emergency alerts',
+              style: const TextStyle(
+                fontSize: 11,
+                color: DriverHudColors.textPrimary,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () => _openSettings(context, ctrl),
+            child: const Text('Set up server'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -204,12 +295,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               color: DriverHudColors.textSecondary,
               size: 19,
             ),
-            onPressed: () {
-              showDialog<void>(
-                context: context,
-                builder: (_) => DriverSettingsModal(controller: ctrl),
-              );
-            },
+            onPressed: () => _openSettings(context, ctrl),
           ),
         ],
       ),
@@ -264,11 +350,15 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
           options: MapOptions(
             initialCenter: state.driverLocation,
             initialZoom: 16.0,
+            onPositionChanged: (_, gesture) {
+              if (gesture && _followDriver)
+                setState(() => _followDriver = false);
+            },
           ),
           children: [
             TileLayer(
               urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-              userAgentPackageName: 'com.elms.driver',
+              userAgentPackageName: 'com.elms.driver_app',
               key: ValueKey(_mapRetry),
               errorTileCallback: (_, _, _) => _mapTileFailed(),
             ),
@@ -298,6 +388,29 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               ),
             MarkerLayer(
               markers: [
+                if (_previewPoint != null &&
+                    _previewPoint!.latitude.abs() <= 85)
+                  Marker(
+                    point: _previewPoint!,
+                    width: 76,
+                    height: 48,
+                    child: Column(
+                      children: [
+                        const Icon(
+                          Icons.place,
+                          size: 30,
+                          color: DriverHudColors.indigo,
+                        ),
+                        const Text(
+                          'PREVIEW',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 if (state.emergencyLocation != null)
                   Marker(
                     point: state.emergencyLocation!,
@@ -345,54 +458,83 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
           ],
         ),
         if (_mapUnavailable)
-          Positioned.fill(
-            child: ColoredBox(
-              color: DriverHudColors.background,
-              child: Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.map_outlined,
-                        color: DriverHudColors.amber,
-                        size: 25,
-                      ),
-                      const Text(
-                        'MAP UNAVAILABLE',
+          Positioned(
+            top: 8,
+            left: 8,
+            right: 60,
+            child: Material(
+              color: DriverHudColors.surface.withValues(alpha: .96),
+              borderRadius: BorderRadius.circular(12),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.all(8),
+                      child: Text(
+                        'MAP UNAVAILABLE · schematic only',
                         style: TextStyle(
-                          fontWeight: FontWeight.w800,
                           color: DriverHudColors.amber,
-                          fontSize: 12,
-                        ),
-                      ),
-                      const Text(
-                        'Road map could not load. Follow actual road conditions; guidance status remains below.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
                           fontSize: 11,
-                          color: DriverHudColors.textSecondary,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                      TextButton(
-                        onPressed: () => setState(() {
-                          _mapRetry++;
-                          _mapUnavailable = false;
-                        }),
-                        child: const Text('Retry map when safe'),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
+                  IconButton(
+                    tooltip: 'Retry map',
+                    onPressed: () => setState(() {
+                      _mapRetry++;
+                      _mapUnavailable = false;
+                    }),
+                    icon: const Icon(Icons.refresh),
+                  ),
+                ],
               ),
             ),
           ),
+        Positioned(
+          top: 8,
+          right: 8,
+          child: Material(
+            color: DriverHudColors.surface,
+            borderRadius: BorderRadius.circular(12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Search places when parked',
+                  onPressed: DriverPlacePicker.permitted(widget.controller)
+                      ? _openPlaceSearch
+                      : null,
+                  icon: const Icon(Icons.search, color: DriverHudColors.indigo),
+                ),
+                IconButton(
+                  tooltip: 'Recenter and follow',
+                  onPressed: () {
+                    setState(() {
+                      _followDriver = true;
+                      _previewPoint = null;
+                    });
+                    try {
+                      _mapController.move(state.driverLocation, 16);
+                    } catch (_) {}
+                  },
+                  icon: Icon(
+                    _followDriver
+                        ? Icons.my_location
+                        : Icons.location_searching,
+                    color: DriverHudColors.indigo,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
         if (!_mapUnavailable && !widget.controller.hasKnownLocation)
           const Positioned(
             top: 8,
             left: 8,
-            right: 8,
+            right: 60,
             child: Text(
               'Waiting for device location',
               textAlign: TextAlign.center,
