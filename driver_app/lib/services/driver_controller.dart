@@ -100,6 +100,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
   DateTime? _guidanceDeadline;
   Timer? _guidanceTimer;
   DateTime? _lastGpsObservedAt;
+  bool get hasKnownLocation => !secureMode || _lastGpsObservedAt != null;
 
   Future<void> initialize() async {
     WidgetsBinding.instance.addObserver(this);
@@ -867,7 +868,9 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       notifyListeners();
-    } else if (event == 'MISSION_STOPPED' || event == 'SIMULATION_STOPPED') {
+    } else if (event == 'MISSION_STOPPED' ||
+        event == 'SIMULATION_STOPPED' ||
+        event == 'MISSION_PAUSED') {
       if (msg['emergency_id'] != _state.activeEmergencyId) return;
       final stoppedAt = DateTime.tryParse(msg['timestamp']?.toString() ?? '');
       if (stoppedAt != null &&
@@ -881,8 +884,10 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
         _lastGuidanceEventAt = stoppedAt;
       }
       _invalidateGuidance(
-        'INACTIVE',
-        'Emergency mission ended. Stay aware of road conditions.',
+        event == 'MISSION_PAUSED' ? 'STALE' : 'INACTIVE',
+        event == 'MISSION_PAUSED'
+            ? 'Emergency telemetry paused. Stay aware of road conditions.'
+            : 'Emergency mission ended. Stay aware of road conditions.',
       );
       notifyListeners();
     }

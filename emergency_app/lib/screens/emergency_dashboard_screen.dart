@@ -16,7 +16,8 @@ class EmergencyDashboardScreen extends StatefulWidget {
   final EmergencyController controller;
 
   @override
-  State<EmergencyDashboardScreen> createState() => _EmergencyDashboardScreenState();
+  State<EmergencyDashboardScreen> createState() =>
+      _EmergencyDashboardScreenState();
 }
 
 class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
@@ -53,7 +54,8 @@ class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
       PageRouteBuilder<void>(
         transitionDuration: const Duration(milliseconds: 240),
         reverseTransitionDuration: const Duration(milliseconds: 200),
-        pageBuilder: (_, _, _) => MissionActivationScreen(controller: widget.controller),
+        pageBuilder: (_, _, _) =>
+            MissionActivationScreen(controller: widget.controller),
         transitionsBuilder: (_, anim, _, child) {
           final offset = Tween<Offset>(
             begin: const Offset(0, 0.08),
@@ -100,7 +102,10 @@ class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
                       setState(() => _followEmergency = !_followEmergency);
                       if (_followEmergency) {
                         try {
-                          _mapController.move(corridor.emergencyLocation, _mapController.camera.zoom);
+                          _mapController.move(
+                            corridor.emergencyLocation,
+                            _mapController.camera.zoom,
+                          );
                         } catch (_) {}
                       }
                     },
@@ -156,6 +161,7 @@ class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
                       MissionCommandDeck(
                         controller: ctrl,
                         onOpenMissionActivation: _openMissionActivation,
+                        onOpenSettings: _openSettings,
                       ),
                     ],
                   ),
@@ -175,19 +181,30 @@ class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       child: Row(
         children: [
-          const Icon(Icons.warning_amber_rounded, color: HudColors.crimson, size: 16),
+          const Icon(
+            Icons.warning_amber_rounded,
+            color: HudColors.crimson,
+            size: 16,
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               ctrl.errorMessage!,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: HudColors.textPrimary, fontSize: 11),
+              style: const TextStyle(
+                color: HudColors.textPrimary,
+                fontSize: 11,
+              ),
             ),
           ),
           InkWell(
             onTap: ctrl.clearError,
-            child: const Icon(Icons.close, size: 16, color: HudColors.textSecondary),
+            child: const Icon(
+              Icons.close,
+              size: 16,
+              color: HudColors.textSecondary,
+            ),
           ),
         ],
       ),

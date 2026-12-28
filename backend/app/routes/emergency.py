@@ -43,6 +43,19 @@ async def stop_emergency(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@router.post("/{emergency_id}/pause")
+async def pause_emergency(emergency_id: str, principal: Principal | None = Depends(require_principal)) -> dict:
+    authorize(principal, "emergency", emergency_id)
+    try:
+        return await emergency_service.pause_emergency(emergency_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @router.post("/{emergency_id}/update")
 async def update_emergency(emergency_id: str, req: EmergencyUpdateRequest, principal: Principal | None = Depends(require_principal)) -> dict:
     authorize(principal, "emergency", emergency_id)

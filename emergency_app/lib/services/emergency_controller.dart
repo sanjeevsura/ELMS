@@ -33,6 +33,30 @@ class EmergencyController extends ChangeNotifier {
   StreamSubscription<WsConnectionStatus>? _wsStatusSub;
   StreamSubscription<int?>? _wsLatencySub;
   Timer? _missionClockTimer;
+  Timer? _corridorExpiryTimer;
+  DateTime? _corridorDeadline;
+  DateTime? _lastServerMutation;
+  DateTime? _lastGpsObserved;
+  bool _missionKnown = false;
+  bool _syncing = false;
+  bool _pausePending = false;
+  bool _localPause = false;
+  bool _serverPaused = false;
+  bool _resuming = false;
+  bool _resumeRequested = false;
+  DateTime? get lastGpsObserved => _lastGpsObserved;
+  bool get hasKnownPosition =>
+      !secureMode || _lastGpsObserved != null || _lastCorridorUpdateAt != null;
+  String? _pauseGeneration;
+  bool get missionStatusKnown => !secureMode || _missionKnown;
+  bool get syncingMission => _syncing;
+  bool get pausePending => _pausePending;
+  bool get corridorFresh =>
+      _corridor.active &&
+      !_localPause &&
+      !_serverPaused &&
+      _corridorDeadline != null &&
+      _corridorDeadline!.isAfter(DateTime.now().toUtc());
 
   String _backendHost = defaultHost;
   String get backendHost => _backendHost;
@@ -130,8 +154,11 @@ class EmergencyController extends ChangeNotifier {
 
   MissionPhase get missionPhase {
     if (_corridor.active) {
-      return _simPaused ? MissionPhase.paused : MissionPhase.active;
+      if (_simPaused || _localPause || _serverPaused)
+        return MissionPhase.paused;
+      return corridorFresh ? MissionPhase.active : MissionPhase.stale;
     }
+    if (secureMode && !_missionKnown) return MissionPhase.checking;
     if (_missionEndedRecently) return MissionPhase.ended;
     return switch (_wsStatus) {
       WsConnectionStatus.connected => MissionPhase.ready,
@@ -165,6 +192,12 @@ class EmergencyController extends ChangeNotifier {
         _paired = false;
         _api.setCredential(null, null);
         _ws.setCredential(null, null);
+      }
+      if (status != WsConnectionStatus.connected && _corridor.active) {
+        _clearLiveCorridor();
+      }
+      if (status == WsConnectionStatus.connected && secureMode) {
+        unawaited(refreshMissionState());
       }
       notifyListeners();
     });
@@ -213,7 +246,7 @@ class EmergencyController extends ChangeNotifier {
     String? token,
     String? vehicleId,
   }) async {
-    if (_busy || _corridor.active)
+    if (_busy || _syncing)
       throw StateError('Finish the current operation before changing pairing.');
     final normalized = normalizeHost(rawHost);
     if (normalized == null) {
@@ -227,6 +260,8 @@ class EmergencyController extends ChangeNotifier {
       throw ArgumentError('Enter a valid vehicle ID.');
     final sameIdentity =
         _backendHost == normalized && _corridor.emergencyId == id;
+    if ((_corridor.active || _pausePending) && !sameIdentity)
+      throw StateError('Stop the current mission before changing identity.');
     if (sameIdentity &&
         (!secure || (secureReady && (token == null || token.isEmpty))))
       return;
@@ -251,7 +286,17 @@ class EmergencyController extends ChangeNotifier {
     _errorMessage = null;
     await _location.stopTracking();
     _realGpsEnabled = false;
-    _corridor = CorridorState.initial().copyWith(emergencyId: id);
+    _lastGpsObserved = null;
+    _missionKnown = false;
+    _clearLiveCorridor();
+    if (!sameIdentity) {
+      _corridor = CorridorState.initial().copyWith(emergencyId: id);
+      _lastServerMutation = null;
+      _lastCorridorUpdateAt = null;
+      _serverPaused = false;
+      _localPause = false;
+      _pauseGeneration = null;
+    }
     _backendHost = normalized;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefHostKey, normalized);
@@ -297,8 +342,10 @@ class EmergencyController extends ChangeNotifier {
 
   Future<void> startMission() async {
     if (_busy || _corridor.active) return;
-    if (secureMode && (!secureReady || !_realGpsEnabled)) {
-      _errorMessage = 'Pair in Settings and enable live GPS before starting.';
+    if (secureMode &&
+        (!secureReady || !_realGpsEnabled || !_missionKnown || _syncing)) {
+      _errorMessage =
+          'Pair, check mission status and enable live GPS before starting.';
       notifyListeners();
       return;
     }
@@ -346,13 +393,19 @@ class EmergencyController extends ChangeNotifier {
         speedKmh: speed,
         observedAt: observedAt,
       );
+      if (resp['status'] != 'ACTIVE')
+        throw StateError('Server did not confirm active mission.');
+      _missionKnown = true;
+      _lastGpsObserved = observedAt;
       _startMissionClock();
-      _applyCorridorResponse(
-        resp['corridor'] as Map<String, dynamic>?,
-        active: true,
-      );
+      _applyLiveResponse(resp, active: true);
+      if (secureMode && !_realGpsEnabled) await _requestMissionPause();
     } catch (e) {
-      _errorMessage = 'Failed to start mission: $e';
+      _errorMessage = 'Start not confirmed: $e';
+      if (secureMode) {
+        _missionKnown = false;
+        await refreshMissionState();
+      }
     } finally {
       _busy = false;
       notifyListeners();
@@ -371,13 +424,19 @@ class EmergencyController extends ChangeNotifier {
         _simEnabled = false;
         _simPaused = false;
       }
-      await _api.stopEmergency(
+      final result = await _api.stopEmergency(
         host: _backendHost,
         emergencyId: _corridor.emergencyId,
       );
-      _handleMissionStoppedState();
+      if (result['status'] != 'STOPPED')
+        throw StateError('Server did not confirm mission stop.');
+      if (_acceptMutation(result['stopped_at'])) _handleMissionStoppedState();
     } catch (e) {
-      _errorMessage = 'Failed to stop mission: $e';
+      _errorMessage = 'Stop not confirmed. Retry when connected: $e';
+      if (secureMode) {
+        _missionKnown = false;
+        _clearLiveCorridor();
+      }
     } finally {
       _busy = false;
       notifyListeners();
@@ -387,25 +446,45 @@ class EmergencyController extends ChangeNotifier {
   Future<void> toggleRealGps(bool enabled) async {
     _errorMessage = null;
     if (enabled) {
-      if (_simEnabled) {
-        await toggleSimulation(false);
+      if (_pausePending) {
+        _errorMessage =
+            'Confirm the pause with the server before resuming GPS.';
+        notifyListeners();
+        return;
       }
+      if (_simEnabled) await toggleSimulation(false);
       _realGpsEnabled = true;
+      _resumeRequested = _serverPaused;
+      _localPause = false;
+      _lastGpsObserved = null;
       notifyListeners();
       await _location.startTracking(
         onPosition: (pos) async {
+          if (!_realGpsEnabled ||
+              (_lastGpsObserved != null &&
+                  !pos.observedAt.isAfter(_lastGpsObserved!)))
+            return;
+          _lastGpsObserved = pos.observedAt;
           _gpsAccuracyM = pos.accuracyM;
-          _lastCorridorUpdateAt = DateTime.now();
-          _corridor = _corridor.copyWith(
-            emergencyLocation: LatLng(pos.latitude, pos.longitude),
-            heading: pos.heading,
-            speedKmh: pos.speedKmh,
-          );
-          await refreshGpsStatus();
+          // The device fix is not a server-confirmed corridor.
+          if (!_corridor.active) {
+            _corridor = _corridor.copyWith(
+              emergencyLocation: LatLng(pos.latitude, pos.longitude),
+              heading: pos.heading,
+              speedKmh: pos.speedKmh,
+            );
+          }
           notifyListeners();
-          if (_corridor.active && !_simEnabled) {
+          if (_corridor.active &&
+              !_simEnabled &&
+              !_pausePending &&
+              !_resuming) {
+            final generation = _serverPaused ? _pauseGeneration : null;
+            if (_serverPaused && (generation == null || !_resumeRequested))
+              return;
+            if (generation != null) _resuming = true;
             try {
-              await _api.updateEmergencyLocation(
+              final response = await _api.updateEmergencyLocation(
                 host: _backendHost,
                 emergencyId: _corridor.emergencyId,
                 emergencyType: _emergencyType,
@@ -414,26 +493,241 @@ class EmergencyController extends ChangeNotifier {
                 heading: pos.heading,
                 speedKmh: pos.speedKmh,
                 observedAt: pos.observedAt,
+                resumeGeneration: generation,
               );
+              if (_realGpsEnabled && !_localPause && _corridor.active) {
+                _applyLiveResponse(response, active: true);
+                notifyListeners();
+              }
             } catch (e) {
-              _errorMessage = 'GPS update sync failed: $e';
-              notifyListeners();
+              if (_realGpsEnabled) {
+                _errorMessage = 'GPS update not confirmed: $e';
+                _clearLiveCorridor();
+                notifyListeners();
+              }
+            } finally {
+              _resuming = false;
             }
           }
         },
         onError: (msg) async {
           _realGpsEnabled = false;
+          _resumeRequested = false;
+          unawaited(_location.stopTracking());
           _errorMessage = msg;
+          if (_corridor.active && !_simEnabled) await _requestMissionPause();
           await refreshGpsStatus();
           notifyListeners();
         },
       );
     } else {
-      await _location.stopTracking();
       _realGpsEnabled = false;
+      _resumeRequested = false;
+      _lastGpsObserved = null;
+      if (_corridor.active && !_simEnabled) {
+        _localPause = true;
+        _clearLiveCorridor();
+      }
+      notifyListeners();
+      await _location.stopTracking();
+      if (_corridor.active && !_simEnabled) await _requestMissionPause();
       await refreshGpsStatus();
+    }
+  }
+
+  Future<void> _requestMissionPause() async {
+    _localPause = true;
+    _resumeRequested = false;
+    _clearLiveCorridor();
+    _pausePending = true;
+    notifyListeners();
+    try {
+      final result = await _api.pauseEmergency(
+        host: _backendHost,
+        emergencyId: _corridor.emergencyId,
+      );
+      if (result['telemetry_status'] != 'PAUSED')
+        throw StateError('Pause not confirmed.');
+      if (!_acceptMutation(result['mission_updated_at'])) {
+        _pausePending = false;
+        notifyListeners();
+        return;
+      }
+      _serverPaused = true;
+      _pauseGeneration = result['pause_generation'] as String?;
+      _pausePending = false;
+      _missionKnown = true;
+    } catch (_) {
+      _errorMessage = 'GPS stopped locally. Server pause unconfirmed; retry after connection restores.';
+    }
+    notifyListeners();
+  }
+
+  Future<void> refreshMissionState() async {
+    if (_syncing || (secureMode && !_paired)) return;
+    _syncing = true;
+    notifyListeners();
+    try {
+      final snapshot = await _api.fetchMission(
+        host: _backendHost,
+        emergencyId: _corridor.emergencyId,
+      );
+      _missionKnown = true;
+      if (_acceptMutation(snapshot['mission_updated_at'])) {
+        final active = snapshot['status'] == 'ACTIVE';
+        if (!active) {
+          _handleMissionStoppedState();
+        } else {
+          _corridor = _corridor.copyWith(active: true);
+          final started = _parseUtc(snapshot['mission_started_at']);
+          if (started != null) _missionStartedAt = started;
+          _startMissionClock();
+          final location = snapshot['location'] as Map<String, dynamic>?;
+          final coordinates = location?['coordinates'] as List<dynamic>?;
+          final geometry = {
+            'smoothed_location': coordinates != null && coordinates.length == 2
+                ? {'latitude': coordinates[1], 'longitude': coordinates[0]}
+                : null,
+            'effective_heading': snapshot['heading'],
+            'speed_kmh': snapshot['speed_kmh'],
+            'waypoints': snapshot['predicted_path'] ?? [],
+            'corridor_polygon': snapshot['corridor_polygon'],
+          };
+          if (coordinates != null && coordinates.length == 2) {
+            _corridor = _corridor.copyWith(
+              emergencyLocation: LatLng(
+                (coordinates[1] as num).toDouble(),
+                (coordinates[0] as num).toDouble(),
+              ),
+            );
+          }
+          _applyLiveResponse(
+            {...snapshot, 'corridor': geometry},
+            active: true,
+            acceptStamp: false,
+            resetVehicles: true,
+          );
+        }
+      }
+      if (_pausePending && _corridor.active) await _requestMissionPause();
+    } on HttpExceptionWithCode catch (e) {
+      if (e.statusCode == 404) {
+        _missionKnown = true;
+        _handleMissionStoppedState(markEnded: false);
+      } else {
+        _missionKnown = false;
+        _clearLiveCorridor();
+        _errorMessage = 'Mission status unavailable. Retry before starting.';
+      }
+    } catch (_) {
+      _missionKnown = false;
+      _clearLiveCorridor();
+      _errorMessage = 'Mission status unavailable. Retry before starting.';
+    } finally {
+      _syncing = false;
       notifyListeners();
     }
+  }
+
+  static DateTime? _parseUtc(Object? value) {
+    if (value is! String) return null;
+    final result = DateTime.tryParse(value);
+    return result != null && result.isUtc ? result : null;
+  }
+
+  bool _acceptMutation(Object? value) {
+    final stamp = _parseUtc(value);
+    if (stamp == null) return !secureMode;
+    if (_lastServerMutation != null && stamp.isBefore(_lastServerMutation!))
+      return false;
+    _lastServerMutation = stamp;
+    return true;
+  }
+
+  void _clearLiveCorridor() {
+    _corridorExpiryTimer?.cancel();
+    _corridorDeadline = null;
+    _selectedVehicleId = null;
+    _nearbyDelta = 0;
+    _acknowledgedVehicleIds.clear();
+    _corridor = _corridor.copyWith(
+      waypoints: const [],
+      polygonPoints: const [],
+      vehicles: const [],
+      clearMetrics: true,
+    );
+  }
+
+  void _applyLiveResponse(
+    Map<String, dynamic> response, {
+    required bool active,
+    bool acceptStamp = true,
+    bool resetVehicles = false,
+  }) {
+    if (acceptStamp && !_acceptMutation(response['mission_updated_at'])) return;
+    _corridor = _corridor.copyWith(active: active);
+    final kind =
+        response['emergency_type'] ??
+        (response['corridor'] as Map<String, dynamic>?)?['emergency_type'];
+    if (kind is String) {
+      for (final type in EmergencyType.values) {
+        if (type.apiValue == kind) _emergencyType = type;
+      }
+    }
+    _missionKnown = true;
+    _serverPaused = response['telemetry_status'] == 'PAUSED';
+    if (_serverPaused && !_resumeRequested) {
+      _realGpsEnabled = false;
+      _localPause = true;
+      unawaited(_location.stopTracking());
+    }
+    if (!_serverPaused) _resumeRequested = false;
+    _lastCorridorUpdateAt =
+        _parseUtc(response['location_observed_at']) ?? _lastCorridorUpdateAt;
+    _pauseGeneration = response['pause_generation'] as String?;
+    if (_serverPaused) _pausePending = false;
+    final deadline = _parseUtc(response['corridor_valid_until']);
+    final now = DateTime.now().toUtc();
+    if (!active ||
+        response['telemetry_status'] != 'FRESH' ||
+        response['corridor'] is! Map<String, dynamic> ||
+        _localPause ||
+        _serverPaused ||
+        deadline == null ||
+        !deadline.isAfter(now) ||
+        deadline.difference(now) > const Duration(seconds: 30) ||
+        (secureMode && _wsStatus != WsConnectionStatus.connected)) {
+      _clearLiveCorridor();
+      return;
+    }
+    _corridorExpiryTimer?.cancel();
+    _corridorDeadline = deadline;
+    _lastCorridorUpdateAt = _parseUtc(response['location_observed_at']);
+    _corridorExpiryTimer = Timer(deadline.difference(now), () {
+      if (_corridorDeadline == deadline) {
+        _clearLiveCorridor();
+        notifyListeners();
+      }
+    });
+    final summary = response['summary'] as Map<String, dynamic>? ?? {};
+    final vehicles = response['vehicles'] ?? response['evaluations'];
+    _applyCorridorResponse(
+      response['corridor'] as Map<String, dynamic>?,
+      active: active,
+      vehicles: vehicles is List
+          ? vehicles
+                .whereType<Map<String, dynamic>>()
+                .map(TrackedVehicle.fromJson)
+                .toList()
+          : resetVehicles
+          ? const []
+          : null,
+      nearbyCount: (summary['nearby_count'] as num?)?.toInt(),
+      obstructingCount: (summary['obstructing_count'] as num?)?.toInt(),
+      instructedCount: (summary['instructed_count'] as num?)?.toInt(),
+      calcTimeMs: (summary['calc_time_ms'] as num?)?.toDouble(),
+      alertReductionPct: (summary['alert_reduction_pct'] as num?)?.toDouble(),
+    );
   }
 
   Future<void> toggleSimulation(bool enabled) async {
@@ -472,12 +766,9 @@ class EmergencyController extends ChangeNotifier {
         _simEnabled = true;
         _simPaused = false;
         _startMissionClock();
-        _applyCorridorResponse(
-          resp['corridor'] as Map<String, dynamic>?,
-          active: true,
-        );
+        _applyLiveResponse(resp, active: true);
         final initialEvals = resp['initial_evaluation'] as List<dynamic>? ?? [];
-        if (initialEvals.isNotEmpty) {
+        if (corridorFresh && initialEvals.isNotEmpty) {
           final vehicles = initialEvals
               .map((e) => TrackedVehicle.fromJson(e as Map<String, dynamic>))
               .toList();
@@ -506,11 +797,18 @@ class EmergencyController extends ChangeNotifier {
     });
   }
 
-  void _handleMissionStoppedState() {
+  void _handleMissionStoppedState({bool markEnded = true}) {
+    _clearLiveCorridor();
+    _missionKnown = true;
+    _localPause = false;
+    _pausePending = false;
+    _serverPaused = false;
+    _resumeRequested = false;
+    _pauseGeneration = null;
     _missionClockTimer?.cancel();
     _missionClockTimer = null;
     _missionStartedAt = null;
-    _missionEndedRecently = true;
+    _missionEndedRecently = markEnded;
     _selectedVehicleId = null;
     _acknowledgedVehicleIds.clear();
     _corridor = _corridor.copyWith(
@@ -525,56 +823,50 @@ class EmergencyController extends ChangeNotifier {
   void _handleWsEvent(Map<String, dynamic> msg) {
     final event = msg['event'] as String? ?? '';
     final payload = msg['payload'] as Map<String, dynamic>? ?? {};
-    if (secureMode && msg['emergency_id'] != _corridor.emergencyId) return;
+    if (msg['emergency_id'] != _corridor.emergencyId) return;
 
     if (event == 'CORRIDOR_UPDATE') {
-      final corridorJson = payload['corridor'] as Map<String, dynamic>?;
-      final vehiclesJson = payload['vehicles'] as List<dynamic>? ?? [];
-      final summary = payload['summary'] as Map<String, dynamic>? ?? {};
-
-      final vehicles = vehiclesJson
-          .map((e) => TrackedVehicle.fromJson(e as Map<String, dynamic>))
-          .toList();
-
-      final prevObstructing = _corridor.obstructingCount ?? 0;
-      final newObstructing = (summary['obstructing_count'] as num?)?.toInt();
-      if (newObstructing != null && prevObstructing > newObstructing) {
-        _resolvedObstructions += (prevObstructing - newObstructing);
-      }
-
-      final prevNearby = _corridor.nearbyCount;
-      final newNearby = (summary['nearby_count'] as num?)?.toInt();
-      if (prevNearby != null && newNearby != null) {
-        _nearbyDelta = newNearby - prevNearby;
-      } else {
-        _nearbyDelta = 0;
-      }
-
-      final calcMs = (summary['calc_time_ms'] as num?)?.toDouble();
-      if (calcMs != null) {
-        _calcTimeHistory.add(calcMs);
-        if (_calcTimeHistory.length > 24) {
-          _calcTimeHistory.removeAt(0);
-        }
-      }
-
-      final active = (payload['status'] as String?) == 'ACTIVE';
+      if (!_acceptMutation(payload['mission_updated_at'])) return;
+      final active = payload['status'] == 'ACTIVE';
       if (active) {
         _missionEndedRecently = false;
         _startMissionClock();
       }
-      _lastCorridorUpdateAt = DateTime.now();
-
-      _applyCorridorResponse(
-        corridorJson,
-        active: active,
-        vehicles: vehicles,
-        nearbyCount: newNearby,
-        obstructingCount: newObstructing,
-        instructedCount: (summary['instructed_count'] as num?)?.toInt(),
-        calcTimeMs: calcMs,
-        alertReductionPct: (summary['alert_reduction_pct'] as num?)?.toDouble(),
-      );
+      final oldNearby = _corridor.nearbyCount;
+      final oldObstructing = _corridor.obstructingCount;
+      _applyLiveResponse(payload, active: active, acceptStamp: false);
+      if (corridorFresh) {
+        final nowNearby = _corridor.nearbyCount;
+        final nowObstructing = _corridor.obstructingCount;
+        _nearbyDelta = oldNearby != null && nowNearby != null
+            ? nowNearby - oldNearby
+            : 0;
+        if (oldObstructing != null &&
+            nowObstructing != null &&
+            oldObstructing > nowObstructing) {
+          _resolvedObstructions += oldObstructing - nowObstructing;
+        }
+        if (_corridor.calcTimeMs != null) {
+          _calcTimeHistory.add(_corridor.calcTimeMs!);
+          if (_calcTimeHistory.length > 24) _calcTimeHistory.removeAt(0);
+        }
+      }
+      notifyListeners();
+    } else if (event == 'MISSION_PAUSED') {
+      if (!_acceptMutation(payload['mission_updated_at'])) return;
+      if (_serverPaused &&
+          _resumeRequested &&
+          payload['pause_generation'] == _pauseGeneration)
+        return;
+      _corridor = _corridor.copyWith(active: true);
+      _serverPaused = true;
+      _pausePending = false;
+      _resumeRequested = false;
+      _realGpsEnabled = false;
+      _localPause = true;
+      unawaited(_location.stopTracking());
+      _pauseGeneration = payload['pause_generation'] as String?;
+      _clearLiveCorridor();
       notifyListeners();
     } else if (event == 'ALERT_ACKNOWLEDGED') {
       final vid = msg['vehicle_id'] as String?;
@@ -583,6 +875,7 @@ class EmergencyController extends ChangeNotifier {
         notifyListeners();
       }
     } else if (event == 'MISSION_STOPPED' || event == 'SIMULATION_STOPPED') {
+      if (!_acceptMutation(payload['stopped_at'] ?? msg['timestamp'])) return;
       if (event == 'SIMULATION_STOPPED') {
         _simEnabled = false;
         _simPaused = false;
@@ -649,6 +942,7 @@ class EmergencyController extends ChangeNotifier {
   @override
   void dispose() {
     _missionClockTimer?.cancel();
+    _corridorExpiryTimer?.cancel();
     _wsEventsSub?.cancel();
     _wsStatusSub?.cancel();
     _wsLatencySub?.cancel();

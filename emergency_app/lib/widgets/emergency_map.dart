@@ -31,31 +31,77 @@ class EmergencyMap extends StatefulWidget {
   State<EmergencyMap> createState() => _EmergencyMapState();
 }
 
-class _EmergencyMapState extends State<EmergencyMap> with SingleTickerProviderStateMixin {
+class _EmergencyMapState extends State<EmergencyMap>
+    with SingleTickerProviderStateMixin {
   bool _coordExpanded = false;
+  bool _mapUnavailable = false;
+  bool _mapErrorScheduled = false;
+  int _mapRetry = 0;
+
+  void _mapTileFailed() {
+    if (!mounted || _mapUnavailable || _mapErrorScheduled) return;
+    _mapErrorScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _mapErrorScheduled = false;
+      if (mounted && !_mapUnavailable) setState(() => _mapUnavailable = true);
+    });
+  }
+
   late final AnimationController _pathAnim = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 2200),
   );
 
   static const ColorFilter _tacticalDarkFilter = ColorFilter.matrix(<double>[
-    -0.86, 0, 0, 0, 232,
-    0, -0.86, 0, 0, 232,
-    0, 0, -0.76, 0, 240,
-    0, 0, 0, 1, 0,
+    -0.86,
+    0,
+    0,
+    0,
+    232,
+    0,
+    -0.86,
+    0,
+    0,
+    232,
+    0,
+    0,
+    -0.76,
+    0,
+    240,
+    0,
+    0,
+    0,
+    1,
+    0,
   ]);
 
   static const ColorFilter _nightContrastFilter = ColorFilter.matrix(<double>[
-    -0.96, 0, 0, 0, 240,
-    0, -0.96, 0, 0, 240,
-    0, 0, -0.88, 0, 248,
-    0, 0, 0, 1, 0,
+    -0.96,
+    0,
+    0,
+    0,
+    240,
+    0,
+    -0.96,
+    0,
+    0,
+    240,
+    0,
+    0,
+    -0.88,
+    0,
+    248,
+    0,
+    0,
+    0,
+    1,
+    0,
   ]);
 
   @override
   void initState() {
     super.initState();
-    if (widget.controller.corridor.active) {
+    if (widget.controller.corridorFresh) {
       _pathAnim.repeat();
     }
   }
@@ -63,7 +109,7 @@ class _EmergencyMapState extends State<EmergencyMap> with SingleTickerProviderSt
   @override
   void didUpdateWidget(covariant EmergencyMap oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final active = widget.controller.corridor.active;
+    final active = widget.controller.corridorFresh;
     if (active && !_pathAnim.isAnimating) {
       _pathAnim.repeat();
     } else if (!active && _pathAnim.isAnimating) {
@@ -113,19 +159,27 @@ class _EmergencyMapState extends State<EmergencyMap> with SingleTickerProviderSt
             TileLayer(
               urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
               userAgentPackageName: 'com.elms.emergency',
+              key: ValueKey(_mapRetry),
+              errorTileCallback: (_, _, _) => _mapTileFailed(),
               tileBuilder: (context, tileWidget, tile) {
                 return switch (ctrl.mapLayer) {
-                  MapLayerStyle.tacticalDark =>
-                    ColorFiltered(colorFilter: _tacticalDarkFilter, child: tileWidget),
-                  MapLayerStyle.nightContrast =>
-                    ColorFiltered(colorFilter: _nightContrastFilter, child: tileWidget),
+                  MapLayerStyle.tacticalDark => ColorFiltered(
+                    colorFilter: _tacticalDarkFilter,
+                    child: tileWidget,
+                  ),
+                  MapLayerStyle.nightContrast => ColorFiltered(
+                    colorFilter: _nightContrastFilter,
+                    child: tileWidget,
+                  ),
                   MapLayerStyle.standardOsm => tileWidget,
                 };
               },
             ),
             if (corridor.polygonPoints.isNotEmpty)
               PolygonLayer(
-                polygons: CorridorOverlay.buildCorridorPolygons(corridor.polygonPoints),
+                polygons: CorridorOverlay.buildCorridorPolygons(
+                  corridor.polygonPoints,
+                ),
               ),
             if (corridor.waypoints.isNotEmpty)
               PolylineLayer(
@@ -160,17 +214,21 @@ class _EmergencyMapState extends State<EmergencyMap> with SingleTickerProviderSt
                       onTap: () => ctrl.selectVehicle(v.vehicleId),
                     ),
                   ),
-                Marker(
-                  point: corridor.emergencyLocation,
-                  width: 92,
-                  height: 92,
-                  alignment: Alignment.center,
-                  child: _EmergencyUnitMarker(
-                    vehicleId: corridor.emergencyId,
-                    headingDeg: corridor.heading,
-                    active: corridor.active,
+                if (ctrl.hasKnownPosition)
+                  Marker(
+                    point: corridor.emergencyLocation,
+                    width: 92,
+                    height: 92,
+                    alignment: Alignment.center,
+                    child: _EmergencyUnitMarker(
+                      vehicleId: corridor.emergencyId,
+                      headingDeg: corridor.heading,
+                      active: ctrl.corridorFresh,
+                      showHeading:
+                          ctrl.corridorFresh ||
+                          (!corridor.active && ctrl.realGpsEnabled),
+                    ),
                   ),
-                ),
               ],
             ),
             const RichAttributionWidget(
@@ -182,6 +240,51 @@ class _EmergencyMapState extends State<EmergencyMap> with SingleTickerProviderSt
           ],
         ),
 
+        if (_mapUnavailable)
+          Positioned.fill(
+            child: ColoredBox(
+              color: HudColors.background,
+              child: Align(
+                alignment: const Alignment(0, -0.30),
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.map_outlined,
+                        color: HudColors.amber,
+                        size: 30,
+                      ),
+                      const Text(
+                        'MAP UNAVAILABLE',
+                        style: TextStyle(
+                          color: HudColors.amber,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const Text(
+                        'Road tiles could not load. Corridor status remains in the command deck.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: HudColors.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => setState(() {
+                          _mapRetry++;
+                          _mapUnavailable = false;
+                        }),
+                        child: const Text('Retry map'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
         // Compact Expandable Telemetry Coordinate Pill (top-left below header)
         Positioned(
           top: widget.topOverlayInset + 10,
@@ -192,29 +295,34 @@ class _EmergencyMapState extends State<EmergencyMap> with SingleTickerProviderSt
             simEnabled: ctrl.simEnabled,
             realGpsEnabled: ctrl.realGpsEnabled,
             gpsAvailable: ctrl.gpsStatus.available,
-            lastUpdatedAt: ctrl.lastCorridorUpdateAt,
+            hasKnownPosition: ctrl.hasKnownPosition,
+            corridorFresh: ctrl.corridorFresh,
+            lastUpdatedAt: corridor.active
+                ? ctrl.lastCorridorUpdateAt
+                : ctrl.lastGpsObserved,
             onToggle: () => setState(() => _coordExpanded = !_coordExpanded),
           ),
         ),
 
         // Floating Map Control Rail (right side)
-        Positioned(
-          top: widget.topOverlayInset + 10,
-          right: 12,
-          child: _FloatingMapControls(
-            followEmergency: widget.followEmergency,
-            layerLabel: ctrl.mapLayer.label,
-            onToggleFollow: widget.onToggleFollow,
-            onRecenter: () {
-              try {
-                widget.mapController.move(corridor.emergencyLocation, 16.5);
-              } catch (_) {}
-            },
-            onZoomIn: () => _zoomBy(0.8),
-            onZoomOut: () => _zoomBy(-0.8),
-            onCycleLayer: ctrl.cycleMapLayer,
+        if (!_mapUnavailable)
+          Positioned(
+            top: widget.topOverlayInset + 10,
+            right: 12,
+            child: _FloatingMapControls(
+              followEmergency: widget.followEmergency,
+              layerLabel: ctrl.mapLayer.label,
+              onToggleFollow: widget.onToggleFollow,
+              onRecenter: () {
+                try {
+                  widget.mapController.move(corridor.emergencyLocation, 16.5);
+                } catch (_) {}
+              },
+              onZoomIn: () => _zoomBy(0.8),
+              onZoomOut: () => _zoomBy(-0.8),
+              onCycleLayer: ctrl.cycleMapLayer,
+            ),
           ),
-        ),
       ],
     );
   }
@@ -225,11 +333,13 @@ class _EmergencyUnitMarker extends StatelessWidget {
     required this.vehicleId,
     required this.headingDeg,
     required this.active,
+    this.showHeading = true,
   });
 
   final String vehicleId;
   final double headingDeg;
   final bool active;
+  final bool showHeading;
 
   @override
   Widget build(BuildContext context) {
@@ -238,7 +348,8 @@ class _EmergencyUnitMarker extends StatelessWidget {
       alignment: Alignment.center,
       children: [
         RadarPulse(active: active, size: 88, color: HudColors.crimson),
-        DirectionalCone(headingDeg: headingDeg, size: 82, color: accent),
+        if (showHeading)
+          DirectionalCone(headingDeg: headingDeg, size: 82, color: accent),
         Container(
           width: 30,
           height: 30,
@@ -285,6 +396,8 @@ class _ExpandableCoordPill extends StatelessWidget {
     required this.realGpsEnabled,
     required this.gpsAvailable,
     required this.lastUpdatedAt,
+    required this.hasKnownPosition,
+    required this.corridorFresh,
     required this.onToggle,
   });
 
@@ -294,14 +407,25 @@ class _ExpandableCoordPill extends StatelessWidget {
   final bool realGpsEnabled;
   final bool gpsAvailable;
   final DateTime? lastUpdatedAt;
+  final bool hasKnownPosition;
+  final bool corridorFresh;
   final VoidCallback onToggle;
 
   @override
   Widget build(BuildContext context) {
     final sourceLabel = simEnabled
         ? 'SIMULATION'
-        : (realGpsEnabled ? 'LIVE GPS' : 'STANDBY');
-    final sourceColor = simEnabled
+        : (!hasKnownPosition
+              ? 'NO FIX'
+              : corridorFresh
+              ? 'LIVE GPS'
+              : corridor.active
+              ? 'LAST KNOWN'
+              : realGpsEnabled
+              ? 'DEVICE GPS'
+              : 'STANDBY');
+    final sourceColor =
+        simEnabled || !hasKnownPosition || (corridor.active && !corridorFresh)
         ? HudColors.amber
         : (realGpsEnabled ? HudColors.emerald : HudColors.slate);
 
@@ -332,12 +456,17 @@ class _ExpandableCoordPill extends StatelessWidget {
                   Container(
                     width: 6,
                     height: 6,
-                    decoration: BoxDecoration(color: sourceColor, shape: BoxShape.circle),
+                    decoration: BoxDecoration(
+                      color: sourceColor,
+                      shape: BoxShape.circle,
+                    ),
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    '${corridor.emergencyLocation.latitude.toStringAsFixed(5)}, '
-                    '${corridor.emergencyLocation.longitude.toStringAsFixed(5)}',
+                    !hasKnownPosition
+                        ? 'Position unavailable'
+                        : '${corridor.active && !corridorFresh ? 'LAST · ' : ''}${corridor.emergencyLocation.latitude.toStringAsFixed(5)}, '
+                              '${corridor.emergencyLocation.longitude.toStringAsFixed(5)}',
                     style: HudTextStyles.monoSm.copyWith(
                       color: HudColors.textPrimary,
                       fontSize: 10.5,
@@ -354,8 +483,11 @@ class _ExpandableCoordPill extends StatelessWidget {
               if (expanded) ...[
                 const SizedBox(height: 6),
                 Text(
-                  'HDG ${corridor.heading.toStringAsFixed(0)}°  ·  SRC $sourceLabel',
-                  style: HudTextStyles.monoSm.copyWith(color: sourceColor, fontSize: 10),
+                  'HDG ${hasKnownPosition ? corridor.heading.toStringAsFixed(0) : '--'}°  ·  SRC $sourceLabel',
+                  style: HudTextStyles.monoSm.copyWith(
+                    color: sourceColor,
+                    fontSize: 10,
+                  ),
                 ),
                 const SizedBox(height: 2),
                 Text(
@@ -403,7 +535,9 @@ class _FloatingMapControls extends StatelessWidget {
         children: [
           _MapCtrlBtn(
             tooltip: followEmergency ? 'Following Vehicle' : 'Follow Paused',
-            icon: followEmergency ? Icons.gps_fixed_rounded : Icons.gps_not_fixed_rounded,
+            icon: followEmergency
+                ? Icons.gps_fixed_rounded
+                : Icons.gps_not_fixed_rounded,
             color: followEmergency ? HudColors.cyan : HudColors.textSecondary,
             onTap: onToggleFollow,
           ),

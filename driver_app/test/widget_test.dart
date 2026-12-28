@@ -359,6 +359,17 @@ void main() {
       ws.testEvents.add(event('MOVE_RIGHT_WHEN_SAFE', 2, 'OBSTRUCTING'));
       await tester.pumpAndSettle();
       expect(find.text('MOVE RIGHT WHEN SAFE'), findsOneWidget);
+      ws.testEvents.add({
+        'event': 'MISSION_PAUSED',
+        'emergency_id': 'AMB001',
+        'timestamp': now.add(const Duration(milliseconds: 3)).toIso8601String(),
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('GUIDANCE EXPIRED'), findsOneWidget);
+      expect(controller.state.corridorPolygon, isEmpty);
+      ws.testEvents.add(event('MOVE_RIGHT_WHEN_SAFE', 4, 'OBSTRUCTING'));
+      await tester.pumpAndSettle();
+      expect(find.text('MOVE RIGHT WHEN SAFE'), findsOneWidget);
       await tester.pump(const Duration(seconds: 6));
       expect(find.text('GUIDANCE EXPIRED'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());

@@ -142,7 +142,9 @@ class ActionBanner extends StatelessWidget {
                       const SizedBox(height: 4),
                       Text(
                         state.isActionable
-                            ? '${state.distanceM.toStringAsFixed(0)} m away · ETA ~${state.etaSeconds.toStringAsFixed(0)} s'
+                            ? (state.safetyStatus == 'MULTIPLE_EMERGENCIES'
+                                  ? 'Nearest ~${state.distanceM.toStringAsFixed(0)} m · ETA ~${state.etaSeconds.toStringAsFixed(0)} s'
+                                  : '${state.distanceM.toStringAsFixed(0)} m away · ETA ~${state.etaSeconds.toStringAsFixed(0)} s')
                             : status == 'NO_ALERT'
                             ? 'No current ELMS advisory. Stay attentive.'
                             : state.reason,

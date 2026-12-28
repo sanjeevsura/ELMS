@@ -136,6 +136,24 @@ class EmergencyApiClient {
     return _decodeOrThrow(resp);
   }
 
+  Future<Map<String, dynamic>> pauseEmergency({
+    required String host,
+    required String emergencyId,
+  }) async {
+    final resp = await _post(_uri(host, '/api/emergency/$emergencyId/pause'))
+        .timeout(_timeout);
+    return _decodeOrThrow(resp);
+  }
+
+  Future<Map<String, dynamic>> fetchMission({
+    required String host,
+    required String emergencyId,
+  }) async {
+    final resp = await _get(_uri(host, '/api/emergency/$emergencyId/corridor'))
+        .timeout(_timeout);
+    return _decodeOrThrow(resp);
+  }
+
   Future<Map<String, dynamic>> updateEmergencyLocation({
     required String host,
     required String emergencyId,
@@ -145,6 +163,7 @@ class EmergencyApiClient {
     required double heading,
     required double speedKmh,
     required DateTime observedAt,
+    String? resumeGeneration,
   }) async {
     final resp = await _post(
       _uri(host, '/api/emergency/$emergencyId/update'),
@@ -156,6 +175,7 @@ class EmergencyApiClient {
         'heading': heading,
         'speed_kmh': speedKmh,
         'client_timestamp': observedAt.toUtc().toIso8601String(),
+        if (resumeGeneration != null) 'resume_generation': resumeGeneration,
       }),
     ).timeout(_timeout);
     return _decodeOrThrow(resp);

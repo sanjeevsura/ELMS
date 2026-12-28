@@ -25,22 +25,28 @@ class TelemetryPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final speedStr = corridor.active ? '${corridor.speedKmh.toStringAsFixed(0)} km/h' : '--';
-    final calcStr = corridor.calcTimeMs != null ? '${corridor.calcTimeMs!.toStringAsFixed(2)} ms' : '--';
-    final redStr = corridor.alertReductionPct != null ? '${corridor.alertReductionPct!.toStringAsFixed(0)}%' : '--';
+    final speedStr = corridor.active
+        ? '${corridor.speedKmh.toStringAsFixed(0)} km/h'
+        : '--';
+    final calcStr = corridor.calcTimeMs != null
+        ? '${corridor.calcTimeMs!.toStringAsFixed(2)} ms'
+        : '--';
+    final redStr = corridor.alertReductionPct != null
+        ? '${corridor.alertReductionPct!.toStringAsFixed(0)}%'
+        : '--';
 
     final nearbySub = corridor.nearbyCount == null
         ? 'STANDBY'
         : (nearbyDelta == 0
-            ? 'STEADY'
-            : (nearbyDelta > 0 ? '+$nearbyDelta ENTERED' : '$nearbyDelta EXITED'));
+              ? 'STEADY'
+              : (nearbyDelta > 0
+                    ? '+$nearbyDelta ENTERED'
+                    : '$nearbyDelta EXITED'));
 
     final obsCount = corridor.obstructingCount;
     final obsSub = obsCount == null
         ? 'STANDBY'
-        : (obsCount > 0
-            ? 'ACTIVE · $resolvedObstructions CLR'
-            : (resolvedObstructions > 0 ? '$resolvedObstructions RESOLVED' : 'CORRIDOR CLEAR'));
+        : (obsCount > 0 ? 'DETECTED' : 'NONE DETECTED');
 
     final instCount = corridor.instructedCount;
     final instSub = instCount == null
@@ -67,9 +73,12 @@ class TelemetryPanel extends StatelessWidget {
                 label: 'OBSTRUCT',
                 value: obsCount,
                 subLabel: obsSub,
-                accent: (obsCount ?? 0) > 0 ? HudColors.crimson : HudColors.emerald,
+                accent: (obsCount ?? 0) > 0
+                    ? HudColors.crimson
+                    : HudColors.emerald,
                 icon: Icons.warning_amber_rounded,
-                severityFraction: (corridor.nearbyCount ?? 0) > 0 && obsCount != null
+                severityFraction:
+                    (corridor.nearbyCount ?? 0) > 0 && obsCount != null
                     ? (obsCount / corridor.nearbyCount!).clamp(0.0, 1.0)
                     : 0.0,
               ),
@@ -80,7 +89,9 @@ class TelemetryPanel extends StatelessWidget {
                 label: 'INSTRUCTED',
                 value: instCount,
                 subLabel: instSub,
-                accent: (instCount ?? 0) > 0 ? HudColors.amber : HudColors.slate,
+                accent: (instCount ?? 0) > 0
+                    ? HudColors.amber
+                    : HudColors.slate,
                 icon: Icons.notifications_active_outlined,
               ),
             ),
@@ -96,7 +107,9 @@ class TelemetryPanel extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Expanded(child: _PerfStat(label: 'SPEED', value: speedStr)),
+              Expanded(
+                child: _PerfStat(label: 'SPEED', value: speedStr),
+              ),
               Expanded(
                 child: _PerfStat(
                   label: 'ENGINE CALC',
@@ -114,9 +127,11 @@ class TelemetryPanel extends StatelessWidget {
               SizedBox(
                 width: 66,
                 height: 28,
-                child: calcTimeHistory.length >= 2
+                child: corridor.active && calcTimeHistory.length >= 2
                     ? CustomPaint(
-                        painter: _LatencySparklinePainter(values: calcTimeHistory),
+                        painter: _LatencySparklinePainter(
+                          values: calcTimeHistory,
+                        ),
                       )
                     : Center(
                         child: Text(
@@ -158,7 +173,9 @@ class _OperationalKpi extends StatelessWidget {
         color: HudColors.background.withValues(alpha: 0.88),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: (value ?? 0) > 0 ? accent.withValues(alpha: 0.45) : HudColors.border,
+          color: (value ?? 0) > 0
+              ? accent.withValues(alpha: 0.45)
+              : HudColors.border,
         ),
       ),
       child: Column(
@@ -294,5 +311,6 @@ class _LatencySparklinePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _LatencySparklinePainter oldDelegate) =>
-      oldDelegate.values.length != values.length || oldDelegate.values.last != values.last;
+      oldDelegate.values.length != values.length ||
+      oldDelegate.values.last != values.last;
 }

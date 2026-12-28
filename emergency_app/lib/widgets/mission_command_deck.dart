@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 import '../core/theme/hud_theme.dart';
+import '../models/elms_models.dart';
 import '../services/emergency_controller.dart';
 import '../services/ws_service.dart';
 import 'mission_control_button.dart';
@@ -13,10 +14,12 @@ class MissionCommandDeck extends StatelessWidget {
     super.key,
     required this.controller,
     required this.onOpenMissionActivation,
+    this.onOpenSettings,
   });
 
   final EmergencyController controller;
   final VoidCallback onOpenMissionActivation;
+  final VoidCallback? onOpenSettings;
 
   String _formatDuration(Duration d) {
     final mins = d.inMinutes.remainder(60).toString().padLeft(2, '0');
@@ -28,9 +31,15 @@ class MissionCommandDeck extends StatelessWidget {
   Widget build(BuildContext context) {
     final corridor = controller.corridor;
     final active = corridor.active;
+    final fresh = controller.corridorFresh;
+    final phaseColor = fresh
+        ? HudColors.crimson
+        : active
+        ? HudColors.amber
+        : HudColors.emerald;
     final expanded = controller.deckExpanded;
     final maxHeight =
-        MediaQuery.of(context).size.height * (expanded ? 0.50 : 0.24);
+        MediaQuery.of(context).size.height * (expanded ? 0.55 : 0.36);
 
     return ClipRRect(
       borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
@@ -62,7 +71,7 @@ class MissionCommandDeck extends StatelessWidget {
                         height: 8,
                         decoration: BoxDecoration(
                           color: active
-                              ? HudColors.crimson
+                              ? phaseColor
                               : (controller.wsStatus ==
                                         WsConnectionStatus.connected
                                     ? HudColors.emerald
@@ -76,11 +85,11 @@ class MissionCommandDeck extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              active ? 'MISSION ACTIVE' : controller.modeLabel,
+                              active
+                                  ? controller.missionPhase.label
+                                  : controller.modeLabel,
                               style: TextStyle(
-                                color: active
-                                    ? HudColors.crimson
-                                    : HudColors.emerald,
+                                color: phaseColor,
                                 fontSize: 12,
                                 fontWeight: FontWeight.w800,
                                 letterSpacing: 1.0,
@@ -135,63 +144,123 @@ class MissionCommandDeck extends StatelessWidget {
                 ),
               ),
 
-              if (expanded)
+              if (expanded && (!active || fresh))
                 Flexible(
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.only(top: 8, bottom: 10),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        TelemetryPanel(
-                          corridor: corridor,
-                          nearbyDelta: controller.nearbyDelta,
-                          resolvedObstructions: controller.resolvedObstructions,
-                          acknowledgedCount: controller.acknowledgedCount,
-                          pendingAckCount: controller.pendingAckCount,
-                          calcTimeHistory: controller.calcTimeHistory,
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _SourceSwitchTile(
-                                label: 'Real GPS',
-                                sublabel: controller.realGpsEnabled
-                                    ? 'LIVE FIX'
-                                    : controller.gpsStatus.permissionLabel,
-                                value: controller.realGpsEnabled,
-                                activeColor: HudColors.emerald,
-                                onChanged: controller.toggleRealGps,
-                              ),
+                    padding: const EdgeInsets.only(top: 8, bottom: 8),
+                    child: TelemetryPanel(
+                      corridor: fresh
+                          ? corridor
+                          : corridor.copyWith(
+                              active: false,
+                              clearMetrics: true,
                             ),
-                            const SizedBox(width: 8),
-                            if (!controller.secureMode)
-                              Expanded(
-                                child: _SourceSwitchTile(
-                                  label: 'Demo Traffic Sim',
-                                  sublabel: controller.simEnabled
-                                      ? '4 VEHICLES'
-                                      : 'INDOOR DEMO',
-                                  value: controller.simEnabled,
-                                  activeColor: HudColors.amber,
-                                  onChanged: controller.toggleSimulation,
-                                ),
-                              ),
-                          ],
+                      nearbyDelta: controller.nearbyDelta,
+                      resolvedObstructions: controller.resolvedObstructions,
+                      acknowledgedCount: controller.acknowledgedCount,
+                      pendingAckCount: controller.pendingAckCount,
+                      calcTimeHistory: fresh
+                          ? controller.calcTimeHistory
+                          : const [],
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: _SourceSwitchTile(
+                      label:
+                          controller.missionPhase == MissionPhase.paused &&
+                              !controller.realGpsEnabled
+                          ? 'Resume GPS'
+                          : 'Real GPS',
+                      sublabel: controller.realGpsEnabled
+                          ? (fresh ? 'LIVE FIX' : 'ACQUIRING')
+                          : controller.gpsStatus.permissionLabel,
+                      value: controller.realGpsEnabled,
+                      activeColor: HudColors.emerald,
+                      onChanged: controller.toggleRealGps,
+                    ),
+                  ),
+                  if (!controller.secureMode) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _SourceSwitchTile(
+                        label: 'Demo Traffic Sim',
+                        sublabel: controller.simEnabled
+                            ? '4 VEHICLES'
+                            : 'INDOOR DEMO',
+                        value: controller.simEnabled,
+                        activeColor: HudColors.amber,
+                        onChanged: controller.toggleSimulation,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 6),
+              if (active && !fresh)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          controller.pausePending
+                              ? 'GPS off · server pause unconfirmed'
+                              : 'Guidance unavailable · do not rely on old corridor',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: HudColors.amber,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                      ],
+                      ),
+                      if (controller.pausePending)
+                        TextButton(
+                          onPressed: controller.syncingMission
+                              ? null
+                              : controller.refreshMissionState,
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(56, 32),
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                          ),
+                          child: const Text(
+                            'Retry',
+                            style: TextStyle(fontSize: 11),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              if (!active && !controller.missionStatusKnown)
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: OutlinedButton.icon(
+                    onPressed: controller.syncingMission
+                        ? null
+                        : controller.paired
+                        ? controller.refreshMissionState
+                        : onOpenSettings,
+                    icon: const Icon(Icons.sync),
+                    label: Text(
+                      controller.syncingMission
+                          ? 'CHECKING MISSION'
+                          : controller.paired
+                          ? 'CHECK MISSION STATUS'
+                          : 'PAIR IN SETTINGS',
                     ),
                   ),
                 )
               else
-                const SizedBox(height: 8),
-
-              MissionControlButton(
-                active: active,
-                busy: controller.busy,
-                onStartPressed: onOpenMissionActivation,
-                onStopConfirmed: controller.stopMission,
-              ),
+                MissionControlButton(
+                  active: active,
+                  busy: controller.busy,
+                  onStartPressed: onOpenMissionActivation,
+                  onStopConfirmed: controller.stopMission,
+                ),
             ],
           ),
         ),
