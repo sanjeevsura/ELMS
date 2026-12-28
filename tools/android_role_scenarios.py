@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import json
 import time
+import subprocess
+import xml.etree.ElementTree as ET
 import urllib.request
 from urllib.error import HTTPError
 from pathlib import Path
@@ -29,7 +31,11 @@ def wait_exact(label, timeout=25):
     end = time.monotonic() + timeout
     observed = []
     while time.monotonic() < end:
-        root = snapshot()
+        try:
+            root = snapshot()
+        except (subprocess.SubprocessError, ET.ParseError):
+            time.sleep(.5)
+            continue
         if dismiss_system_permission(root):
             continue
         observed = [(n.get("text", ""), n.get("content-desc", "")) for n in root.iter("node")]
@@ -85,7 +91,8 @@ def driver_scenarios(output):
     open_app("driver")
     wait_node("ELMS DRIVE")
     tap(wait_exact("CONNECT"))
-    poll(lambda: any(v.get("vehicle_id") == "V102" for v in api("/api/vehicles/nearby?latitude=12.9716&longitude=77.5958")["vehicles"]))
+    poll(lambda: any(v.get("vehicle_id") == "V102" for v in api("/api/vehicles/nearby?latitude=12.9716&longitude=77.5958")["vehicles"]), timeout=45)
+    wait_node("CONNECTED", timeout=30)
     for unit, category, label in [
         ("AMBTEST", "AMBULANCE", "AMBULANCE NEARBY"),
         ("FIRETEST", "FIRE", "FIRE ENGINE NEARBY"),
@@ -121,7 +128,8 @@ def citizen_scenario(output):
     tap(wait_exact("Citizen"))
     wait_node("ELMS CITIZEN")
     tap(wait_exact("CONNECT"))
-    poll(lambda: refresh_driver().get("vehicle", {}).get("participant_mode") == "CITIZEN")
+    poll(lambda: refresh_driver().get("vehicle", {}).get("participant_mode") == "CITIZEN", timeout=45)
+    wait_node("CONNECTED", timeout=30)
     try:
         start("CITPOL", "POLICE")
         alert = api("/api/alerts/V102")
@@ -162,7 +170,11 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(exist_ok=True, parents=True)
     health = api("/health")
-    assert health["database"]["connected"] and not health["authentication_required"]
+    # Development readiness intentionally omits the production auth flag.
+    # Require the exact isolated database name as well as healthy indexes.
+    assert health["database"]["connected"]
+    assert health["database"]["database_name"] == "elms_emulator_roles"
+    assert health["database"]["indexes_initialized"] and not health.get("authentication_required", False)
     adb("logcat", "-c")
     driver_scenarios(args.output)
     citizen_scenario(args.output)
