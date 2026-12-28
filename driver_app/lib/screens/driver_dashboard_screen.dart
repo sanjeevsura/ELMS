@@ -68,6 +68,21 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             child: Column(
               children: [
                 _buildHeader(context, ctrl, state),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 5,
+                  ),
+                  color: DriverHudColors.surface,
+                  child: Text(
+                    ctrl.modeLabel,
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
                 if (ctrl.errorMessage != null) _buildErrorBar(ctrl),
                 Expanded(child: _buildMap(state)),
                 Padding(

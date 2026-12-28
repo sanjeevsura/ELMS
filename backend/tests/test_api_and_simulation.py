@@ -723,3 +723,27 @@ def test_arbitration_is_conservative_deterministic_and_excludes_expired_decision
     restored = resolve_decisions([b, expired, a], now + timedelta(seconds=10))
     assert restored["payload"]["action"] == "MOVE_LEFT_WHEN_SAFE"
     assert restored["ids"] == ["A"]
+
+@pytest.mark.asyncio
+async def test_emergency_start_rejects_stale_fix_and_preserves_observation(isolated_db):
+    from datetime import datetime, timezone, timedelta
+
+    now = datetime.now(timezone.utc)
+    body = {
+        "emergency_id": "AMB_TIMESTAMP",
+        "latitude": 12.9716,
+        "longitude": 77.5946,
+        "heading": 90,
+        "speed_kmh": 35,
+    }
+    with TestClient(app) as client:
+        stale = client.post("/api/emergency/start", json={
+            **body, "client_timestamp": (now - timedelta(seconds=60)).isoformat(),
+        })
+        assert stale.status_code == 409
+        assert await isolated_db.db.emergencies.find_one({"emergency_id": "AMB_TIMESTAMP"}) is None
+        fix = (now - timedelta(seconds=2)).isoformat()
+        fresh = client.post("/api/emergency/start", json={**body, "client_timestamp": fix})
+        assert fresh.status_code == 200
+        saved = await isolated_db.db.emergencies.find_one({"emergency_id": "AMB_TIMESTAMP"})
+        assert datetime.fromisoformat(saved["location_observed_at"].replace("Z", "+00:00")) == datetime.fromisoformat(fix)

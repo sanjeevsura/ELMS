@@ -5,15 +5,13 @@ import '../models/elms_models.dart';
 import '../services/emergency_controller.dart';
 
 class MissionActivationScreen extends StatefulWidget {
-  const MissionActivationScreen({
-    super.key,
-    required this.controller,
-  });
+  const MissionActivationScreen({super.key, required this.controller});
 
   final EmergencyController controller;
 
   @override
-  State<MissionActivationScreen> createState() => _MissionActivationScreenState();
+  State<MissionActivationScreen> createState() =>
+      _MissionActivationScreenState();
 }
 
 class _MissionActivationScreenState extends State<MissionActivationScreen> {
@@ -26,7 +24,17 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
     await widget.controller.startMissionWithType(_selectedType);
     if (!mounted) return;
     setState(() => _submitting = false);
-    Navigator.of(context).pop();
+    if (widget.controller.corridor.active) {
+      Navigator.of(context).pop();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            widget.controller.errorMessage ?? 'Mission could not be activated.',
+          ),
+        ),
+      );
+    }
   }
 
   @override
@@ -48,8 +56,13 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
               child: Row(
                 children: [
                   IconButton(
-                    icon: const Icon(Icons.arrow_back_rounded, color: HudColors.textPrimary),
-                    onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+                    icon: const Icon(
+                      Icons.arrow_back_rounded,
+                      color: HudColors.textPrimary,
+                    ),
+                    onPressed: _submitting
+                        ? null
+                        : () => Navigator.of(context).pop(),
                   ),
                   const SizedBox(width: 4),
                   Expanded(
@@ -100,7 +113,9 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                             decoration: BoxDecoration(
                               color: HudColors.cyanContainer,
                               borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: HudColors.cyan.withValues(alpha: 0.5)),
+                              border: Border.all(
+                                color: HudColors.cyan.withValues(alpha: 0.5),
+                              ),
                             ),
                             child: const Icon(
                               Icons.directions_car_rounded,
@@ -115,18 +130,25 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                               children: [
                                 Text(
                                   'REGISTERED VEHICLE ID',
-                                  style: HudTextStyles.labelSm.copyWith(fontSize: 9.5),
+                                  style: HudTextStyles.labelSm.copyWith(
+                                    fontSize: 9.5,
+                                  ),
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
                                   vehicleId,
-                                  style: HudTextStyles.monoLg.copyWith(fontSize: 20),
+                                  style: HudTextStyles.monoLg.copyWith(
+                                    fontSize: 20,
+                                  ),
                                 ),
                               ],
                             ),
                           ),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
                             decoration: BoxDecoration(
                               color: HudColors.surfaceElevated,
                               borderRadius: BorderRadius.circular(999),
@@ -135,11 +157,17 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Icon(Icons.lock_outline, size: 11, color: HudColors.textSecondary),
+                                const Icon(
+                                  Icons.lock_outline,
+                                  size: 11,
+                                  color: HudColors.textSecondary,
+                                ),
                                 const SizedBox(width: 4),
                                 Text(
                                   'LOCKED',
-                                  style: HudTextStyles.monoSm.copyWith(fontSize: 9.5),
+                                  style: HudTextStyles.monoSm.copyWith(
+                                    fontSize: 9.5,
+                                  ),
                                 ),
                               ],
                             ),
@@ -202,7 +230,9 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                         children: [
                           Text(
                             'DISPATCH PAYLOAD CONFIRMATION',
-                            style: HudTextStyles.labelSm.copyWith(fontSize: 9.5),
+                            style: HudTextStyles.labelSm.copyWith(
+                              fontSize: 9.5,
+                            ),
                           ),
                           const SizedBox(height: 10),
                           Row(
@@ -210,11 +240,16 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                             children: [
                               const Text(
                                 'Vehicle ID',
-                                style: TextStyle(color: HudColors.textSecondary, fontSize: 13),
+                                style: TextStyle(
+                                  color: HudColors.textSecondary,
+                                  fontSize: 13,
+                                ),
                               ),
                               Text(
                                 vehicleId,
-                                style: HudTextStyles.monoMd.copyWith(fontSize: 13),
+                                style: HudTextStyles.monoMd.copyWith(
+                                  fontSize: 13,
+                                ),
                               ),
                             ],
                           ),
@@ -224,7 +259,10 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                             children: [
                               const Text(
                                 'Mission Type',
-                                style: TextStyle(color: HudColors.textSecondary, fontSize: 13),
+                                style: TextStyle(
+                                  color: HudColors.textSecondary,
+                                  fontSize: 13,
+                                ),
                               ),
                               Text(
                                 _selectedType.apiValue,
@@ -264,7 +302,10 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                           ? const SizedBox(
                               width: 18,
                               height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
                             )
                           : const Icon(Icons.emergency_share_rounded),
                       label: const Text(
@@ -279,7 +320,9 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                   ),
                   const SizedBox(height: 4),
                   TextButton(
-                    onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+                    onPressed: _submitting
+                        ? null
+                        : () => Navigator.of(context).pop(),
                     child: const Text(
                       'Cancel',
                       style: TextStyle(color: HudColors.textSecondary),
@@ -317,8 +360,14 @@ class _MissionTypeOptionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (Color color, IconData icon) = switch (type) {
-      EmergencyType.ambulance => (HudColors.crimson, Icons.medical_services_rounded),
-      EmergencyType.fire => (HudColors.amber, Icons.local_fire_department_rounded),
+      EmergencyType.ambulance => (
+        HudColors.crimson,
+        Icons.medical_services_rounded,
+      ),
+      EmergencyType.fire => (
+        HudColors.amber,
+        Icons.local_fire_department_rounded,
+      ),
       EmergencyType.police => (HudColors.cyan, Icons.local_police_rounded),
     };
 
@@ -376,7 +425,9 @@ class _MissionTypeOptionCard extends StatelessWidget {
                 ),
               ),
               Icon(
-                selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
+                selected
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked,
                 color: selected ? color : HudColors.textSecondary,
                 size: 20,
               ),

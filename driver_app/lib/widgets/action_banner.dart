@@ -43,7 +43,9 @@ class ActionBanner extends StatelessWidget {
         DriverHudColors.amber,
       ),
       'GENERAL_WARNING' => (
-        'EMERGENCY VEHICLE NEARBY',
+        state.safetyStatus == 'MULTIPLE_EMERGENCIES'
+            ? 'MULTIPLE EMERGENCY VEHICLES'
+            : 'EMERGENCY VEHICLE NEARBY',
         Icons.warning_amber_rounded,
         DriverHudColors.amber,
       ),
@@ -108,7 +110,9 @@ class ActionBanner extends StatelessWidget {
                     children: [
                       if (state.isActionable && state.activeEmergencyId != null)
                         Text(
-                          'LIVE ADVISORY · ${state.activeEmergencyId}',
+                          state.safetyStatus == 'MULTIPLE_EMERGENCIES'
+                              ? 'MULTIPLE MISSIONS · STAY ALERT'
+                              : 'LIVE ADVISORY · ${state.activeEmergencyId}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

@@ -29,7 +29,8 @@ class MissionCommandDeck extends StatelessWidget {
     final corridor = controller.corridor;
     final active = corridor.active;
     final expanded = controller.deckExpanded;
-    final maxHeight = MediaQuery.of(context).size.height * (expanded ? 0.50 : 0.24);
+    final maxHeight =
+        MediaQuery.of(context).size.height * (expanded ? 0.50 : 0.24);
 
     return ClipRRect(
       borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
@@ -62,9 +63,10 @@ class MissionCommandDeck extends StatelessWidget {
                         decoration: BoxDecoration(
                           color: active
                               ? HudColors.crimson
-                              : (controller.wsStatus == WsConnectionStatus.connected
-                                  ? HudColors.emerald
-                                  : HudColors.amber),
+                              : (controller.wsStatus ==
+                                        WsConnectionStatus.connected
+                                    ? HudColors.emerald
+                                    : HudColors.amber),
                           shape: BoxShape.circle,
                         ),
                       ),
@@ -74,9 +76,11 @@ class MissionCommandDeck extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              active ? 'MISSION ACTIVE' : 'MISSION READY',
+                              active ? 'MISSION ACTIVE' : controller.modeLabel,
                               style: TextStyle(
-                                color: active ? HudColors.crimson : HudColors.emerald,
+                                color: active
+                                    ? HudColors.crimson
+                                    : HudColors.emerald,
                                 fontSize: 12,
                                 fontWeight: FontWeight.w800,
                                 letterSpacing: 1.0,
@@ -89,7 +93,9 @@ class MissionCommandDeck extends StatelessWidget {
                                   : '${corridor.emergencyId}  ·  Backend: ${controller.wsStatus == WsConnectionStatus.connected ? "Connected" : "Offline"}  ·  GPS: ${controller.gpsStatus.available ? "Available" : controller.gpsStatus.permissionLabel}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: HudTextStyles.monoSm.copyWith(fontSize: 10),
+                              style: HudTextStyles.monoSm.copyWith(
+                                fontSize: 10,
+                              ),
                             ),
                           ],
                         ),
@@ -97,11 +103,16 @@ class MissionCommandDeck extends StatelessWidget {
                       if (controller.simEnabled)
                         Container(
                           margin: const EdgeInsets.only(right: 6),
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
                           decoration: BoxDecoration(
                             color: HudColors.amber.withValues(alpha: 0.16),
                             borderRadius: BorderRadius.circular(5),
-                            border: Border.all(color: HudColors.amber.withValues(alpha: 0.6)),
+                            border: Border.all(
+                              color: HudColors.amber.withValues(alpha: 0.6),
+                            ),
                           ),
                           child: Text(
                             'SIM · 4 VEH',
@@ -113,7 +124,9 @@ class MissionCommandDeck extends StatelessWidget {
                           ),
                         ),
                       Icon(
-                        expanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_up,
+                        expanded
+                            ? Icons.keyboard_arrow_down
+                            : Icons.keyboard_arrow_up,
                         color: HudColors.textSecondary,
                         size: 20,
                       ),
@@ -152,15 +165,18 @@ class MissionCommandDeck extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(width: 8),
-                            Expanded(
-                              child: _SourceSwitchTile(
-                                label: 'Demo Traffic Sim',
-                                sublabel: controller.simEnabled ? '4 VEHICLES' : 'INDOOR DEMO',
-                                value: controller.simEnabled,
-                                activeColor: HudColors.amber,
-                                onChanged: controller.toggleSimulation,
+                            if (!controller.secureMode)
+                              Expanded(
+                                child: _SourceSwitchTile(
+                                  label: 'Demo Traffic Sim',
+                                  sublabel: controller.simEnabled
+                                      ? '4 VEHICLES'
+                                      : 'INDOOR DEMO',
+                                  value: controller.simEnabled,
+                                  activeColor: HudColors.amber,
+                                  onChanged: controller.toggleSimulation,
+                                ),
                               ),
-                            ),
                           ],
                         ),
                       ],
