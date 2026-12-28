@@ -747,3 +747,28 @@ async def test_emergency_start_rejects_stale_fix_and_preserves_observation(isola
         assert fresh.status_code == 200
         saved = await isolated_db.db.emergencies.find_one({"emergency_id": "AMB_TIMESTAMP"})
         assert datetime.fromisoformat(saved["location_observed_at"].replace("Z", "+00:00")) == datetime.fromisoformat(fix)
+
+@pytest.mark.asyncio
+async def test_optional_destination_is_preserved_and_limits_real_prediction(isolated_db):
+    from app.utils.time_utils import utc_iso, utc_now
+    from datetime import timedelta
+    with TestClient(app) as client:
+        lat,lon=12.9716,77.5946
+        dlat,dlon=destination_point(lat,lon,90,90)
+        payload={"emergency_id":"DEST_TEST","latitude":lat,"longitude":lon,"heading":90,"speed_kmh":54,
+                 "destination":{"latitude":dlat,"longitude":dlon},
+                 "client_timestamp":utc_iso(utc_now()-timedelta(seconds=1))}
+        result=client.post("/api/emergency/start",json=payload)
+        assert result.status_code == 200
+        assert result.json()["corridor"]["prediction_distance_m"] == pytest.approx(90,abs=0.5)
+        assert result.json()["destination"]["coordinates"] == [dlon,dlat]
+        snapshot=client.get("/api/emergency/DEST_TEST/corridor").json()
+        assert snapshot["destination"]["coordinates"] == [dlon,dlat]
+        update=client.post("/api/emergency/DEST_TEST/update",json={"latitude":lat,"longitude":lon,"heading":90,
+            "speed_kmh":54,"client_timestamp":utc_iso()})
+        assert update.status_code == 200
+        assert update.json()["corridor"]["prediction_distance_m"] == pytest.approx(90,abs=0.5)
+        assert client.post("/api/emergency/stop",json={"emergency_id":"DEST_TEST"}).status_code == 200
+        wrong={**payload,"emergency_id":"INVALID_DEST","destination":{"latitude":91,"longitude":0},
+               "client_timestamp":utc_iso()}
+        assert client.post("/api/emergency/start",json=wrong).status_code == 422

@@ -209,10 +209,22 @@ def project_point_onto_path(
             if idx == 0 and raw_proj < 0.0:
                 best_longitudinal = raw_proj
                 best_signed_lat = (vx - ax) * uy - (vy - ay) * ux
+            elif idx == len(enu_pts) - 2 and raw_proj > seg_len:
+                # Preserve beyond-end position; a finite corridor is not an
+                # infinitely long lane. Nearest-point distance still selects
+                # the segment, but do not clamp the longitudinal coordinate.
+                best_longitudinal = cum_len + raw_proj
+                best_signed_lat = (vx - ax) * uy - (vy - ay) * ux
             else:
                 best_longitudinal = cum_len + clamped_proj
                 best_signed_lat = (vx - px) * uy - (vy - py) * ux
 
         cum_len += seg_len
 
+    if best_dist_sq == float("inf"):
+        rad = math.radians(fallback_heading_deg)
+        ux, uy = math.sin(rad), math.cos(rad)
+        longitudinal = vx * ux + vy * uy
+        signed_lat = vx * uy - vy * ux
+        return longitudinal, signed_lat, abs(signed_lat)
     return best_longitudinal, best_signed_lat, abs(best_signed_lat)

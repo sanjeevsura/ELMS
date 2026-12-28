@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../core/theme/hud_theme.dart';
 import '../models/elms_models.dart';
 import '../services/emergency_controller.dart';
+import '../widgets/destination_picker.dart';
 
 class MissionActivationScreen extends StatefulWidget {
   const MissionActivationScreen({super.key, required this.controller});
@@ -17,11 +19,29 @@ class MissionActivationScreen extends StatefulWidget {
 class _MissionActivationScreenState extends State<MissionActivationScreen> {
   late EmergencyType _selectedType = widget.controller.emergencyType;
   bool _submitting = false;
+  LatLng? _destination;
+
+  Future<void> _chooseDestination() async {
+    if (_submitting) return;
+    final selected = await showDialog<LatLng>(
+      context: context,
+      builder: (_) => DestinationPicker(
+        initial: _destination,
+        currentPosition: widget.controller.hasKnownPosition
+            ? widget.controller.corridor.emergencyLocation
+            : null,
+      ),
+    );
+    if (mounted && selected != null) setState(() => _destination = selected);
+  }
 
   Future<void> _activate() async {
     if (_submitting) return;
     setState(() => _submitting = true);
-    await widget.controller.startMissionWithType(_selectedType);
+    await widget.controller.startMissionWithType(
+      _selectedType,
+      destination: _destination,
+    );
     if (!mounted) return;
     setState(() => _submitting = false);
     if (widget.controller.corridor.active) {
@@ -216,6 +236,95 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                     ],
 
                     const SizedBox(height: 10),
+
+                    // Optional, parked-only research destination input.
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: HudColors.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: HudColors.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  color: HudColors.cyanContainer,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Icon(
+                                  _destination == null
+                                      ? Icons.flag_outlined
+                                      : Icons.check_circle_outline,
+                                  color: HudColors.cyan,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Destination · optional',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 14,
+                                        color: HudColors.textPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      _destination == null
+                                          ? 'Heading only if omitted'
+                                          : '${_destination!.latitude.toStringAsFixed(5)}, ${_destination!.longitude.toStringAsFixed(5)}',
+                                      style: HudTextStyles.monoSm,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (_destination != null)
+                                IconButton(
+                                  tooltip: 'Clear destination',
+                                  onPressed: _submitting
+                                      ? null
+                                      : () =>
+                                            setState(() => _destination = null),
+                                  icon: const Icon(Icons.close),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Choose while parked. Used for corridor prediction, not road navigation.',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: HudColors.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              onPressed: _submitting
+                                  ? null
+                                  : _chooseDestination,
+                              icon: const Icon(Icons.location_on_outlined),
+                              label: Text(
+                                _destination == null
+                                    ? 'Choose destination'
+                                    : 'Change destination',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
 
                     // Dispatch Payload Confirmation
                     Container(

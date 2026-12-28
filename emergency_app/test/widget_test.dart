@@ -12,6 +12,8 @@ import 'package:emergency_app/models/elms_models.dart';
 import 'package:emergency_app/services/emergency_controller.dart';
 import 'package:emergency_app/services/api_client.dart';
 import 'package:emergency_app/services/ws_service.dart';
+import 'package:emergency_app/widgets/destination_picker.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:emergency_app/services/location_service.dart';
 
 class FakeEmergencyWsService extends EmergencyWsService {
@@ -413,6 +415,102 @@ void main() {
       await ctrl.startMission();
       expect(requests, 1);
       ctrl.dispose();
+    },
+  );
+
+  test('Optional destination rejects missing, nonfinite and out of range coordinates', () {
+    expect(parseMissionDestination('', '77'), isNull);
+    expect(parseMissionDestination('NaN', '77'), isNull);
+    expect(parseMissionDestination('12', 'Infinity'), isNull);
+    expect(parseMissionDestination('91', '77'), isNull);
+    expect(parseMissionDestination('12', '181'), isNull);
+    expect(
+      parseMissionDestination('12.345', '77.678'),
+      const LatLng(12.345, 77.678),
+    );
+  });
+
+  test(
+    'Mission start API transmits chosen coordinates without a fabricated route',
+    () async {
+      Map<String, dynamic>? payload;
+      final api = EmergencyApiClient(
+        httpClient: MockClient((req) async {
+          payload = jsonDecode(req.body) as Map<String, dynamic>;
+          return http.Response('{"status":"ACTIVE"}', 200);
+        }),
+      );
+      await api.startEmergency(
+        host: '127.0.0.1:8000',
+        emergencyId: 'AMB001',
+        emergencyType: EmergencyType.ambulance,
+        latitude: 12,
+        longitude: 77,
+        heading: 90,
+        speedKmh: 30,
+        destination: const LatLng(12.3, 77.4),
+        observedAt: DateTime.utc(2026, 12, 28, 12),
+      );
+      expect(payload!['destination'], {'latitude': 12.3, 'longitude': 77.4});
+      expect(payload!['client_timestamp'], '2026-12-28T12:00:00.000Z');
+      await api.startEmergency(
+        host: '127.0.0.1:8000',
+        emergencyId: 'AMB001',
+        emergencyType: EmergencyType.ambulance,
+        latitude: 12,
+        longitude: 77,
+        heading: 90,
+        speedKmh: 30,
+      );
+      expect(payload!.containsKey('destination'), isFalse);
+    },
+  );
+
+  testWidgets(
+    'Destination modal works with manual fallback and invalid input cannot confirm',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      LatLng? selection;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  selection = await showDialog<LatLng>(
+                    context: context,
+                    builder: (_) => const DestinationPicker(),
+                  );
+                },
+                child: const Text('Open picker'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open picker'));
+      await tester.pumpAndSettle();
+      final setButton = find.widgetWithText(FilledButton, 'Set destination');
+      expect(tester.widget<FilledButton>(setButton).onPressed, isNull);
+      await tester.enterText(
+        find.byKey(const Key('destination_latitude')),
+        '91',
+      );
+      await tester.enterText(
+        find.byKey(const Key('destination_longitude')),
+        '77.4',
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(setButton).onPressed, isNull);
+      await tester.enterText(
+        find.byKey(const Key('destination_latitude')),
+        '12.3',
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(setButton).onPressed, isNotNull);
+      await tester.tap(setButton);
+      await tester.pumpAndSettle();
+      expect(selection, const LatLng(12.3, 77.4));
     },
   );
 }

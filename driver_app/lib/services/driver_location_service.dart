@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:geolocator/geolocator.dart';
+import 'package:flutter/foundation.dart';
+
+import 'fresh_fix_gate.dart';
 
 class DriverLocationSample {
   const DriverLocationSample({
@@ -20,6 +23,22 @@ class DriverLocationSample {
 
 class DriverLocationService {
   StreamSubscription<Position>? _sub;
+  Timer? _watchdog;
+  int _generation = 0;
+
+  static LocationSettings trackingSettings() {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      return AndroidSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilter: 0,
+        intervalDuration: const Duration(seconds: 1),
+      );
+    }
+    return const LocationSettings(
+      accuracy: LocationAccuracy.bestForNavigation,
+      distanceFilter: 0,
+    );
+  }
 
   Future<String?> ensurePermissions() async {
     final enabled = await Geolocator.isLocationServiceEnabled();
@@ -47,6 +66,7 @@ class DriverLocationService {
     final pos = await Geolocator.getCurrentPosition(
       locationSettings: const LocationSettings(
         accuracy: LocationAccuracy.bestForNavigation,
+        timeLimit: Duration(seconds: 8),
       ),
     );
     return DriverLocationSample(
@@ -62,34 +82,72 @@ class DriverLocationService {
     required void Function(DriverLocationSample) onPosition,
     required void Function(String) onError,
   }) async {
+    final generation = _generation + 1;
     await stopTracking();
+    if (generation != _generation) return;
     final err = await ensurePermissions();
+    if (generation != _generation) return;
     if (err != null) {
       onError(err);
       return;
     }
+    final gate = FreshFixGate();
+    bool requesting = false;
+    final startedAt = DateTime.now().toUtc();
 
-    _sub =
-        Geolocator.getPositionStream(
+    void deliver(Position pos) {
+      if (generation != _generation || !gate.accept(pos.timestamp)) return;
+      onPosition(
+        DriverLocationSample(
+          latitude: pos.latitude,
+          longitude: pos.longitude,
+          speedKmh: (pos.speed < 0 ? 0.0 : pos.speed) * 3.6,
+          heading: pos.heading < 0 ? 0.0 : pos.heading % 360.0,
+          observedAt: pos.timestamp.toUtc(),
+        ),
+      );
+    }
+
+    void fail(Object error) {
+      if (generation != _generation) return;
+      unawaited(stopTracking());
+      onError('GPS stream error: $error');
+    }
+
+    _sub = Geolocator.getPositionStream(locationSettings: trackingSettings())
+        .listen(deliver, onError: fail);
+    // Some devices suppress callbacks even at zero distance filter. If the
+    // stream is quiet, request a fresh position, not a reused cached timestamp.
+    _watchdog = Timer.periodic(const Duration(seconds: 3), (_) async {
+      if (requesting || generation != _generation) return;
+      final last = gate.lastEmission ?? startedAt;
+      if (DateTime.now().toUtc().difference(last) < const Duration(seconds: 3))
+        return;
+      requesting = true;
+      try {
+        final pos = await Geolocator.getCurrentPosition(
           locationSettings: const LocationSettings(
             accuracy: LocationAccuracy.bestForNavigation,
-            distanceFilter: 2,
+            timeLimit: Duration(seconds: 5),
           ),
-        ).listen((pos) {
-          onPosition(
-            DriverLocationSample(
-              latitude: pos.latitude,
-              longitude: pos.longitude,
-              speedKmh: (pos.speed < 0 ? 0.0 : pos.speed) * 3.6,
-              heading: pos.heading < 0 ? 0.0 : pos.heading % 360.0,
-              observedAt: pos.timestamp.toUtc(),
-            ),
-          );
-        }, onError: (Object e) => onError('GPS stream error: $e'));
+        );
+        deliver(pos);
+      } on TimeoutException {
+        // No observed fix means no update; existing advisory validity expires.
+      } catch (e) {
+        fail(e);
+      } finally {
+        requesting = false;
+      }
+    });
   }
 
   Future<void> stopTracking() async {
-    await _sub?.cancel();
+    _generation++;
+    _watchdog?.cancel();
+    _watchdog = null;
+    final existing = _sub;
     _sub = null;
+    await existing?.cancel();
   }
 }

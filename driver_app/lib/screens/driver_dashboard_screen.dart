@@ -453,10 +453,13 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                   title: 'OBSTRUCTION',
                   child:
                       !state.isActionable ||
+                          state.assignedAction == 'GENERAL_WARNING' ||
                           state.safetyStatus == 'MULTIPLE_EMERGENCIES'
                       ? Text(
                           state.safetyStatus == 'MULTIPLE_EMERGENCIES'
                               ? 'MULTIPLE\nMISSIONS'
+                              : state.assignedAction == 'GENERAL_WARNING'
+                              ? 'GENERAL\nCAUTION'
                               : '—',
                           textAlign: TextAlign.center,
                           style: const TextStyle(

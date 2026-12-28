@@ -202,6 +202,28 @@ class _EmergencyMapState extends State<EmergencyMap>
               ),
             MarkerLayer(
               markers: [
+                if (ctrl.missionDestination != null &&
+                    ctrl.missionDestination!.latitude.abs() <= 85.0 &&
+                    corridor.active)
+                  Marker(
+                    point: ctrl.missionDestination!,
+                    width: 70,
+                    height: 45,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.flag_circle_rounded,
+                          color: HudColors.cyan,
+                          size: 28,
+                        ),
+                        Text(
+                          'DESTINATION',
+                          style: HudTextStyles.monoSm.copyWith(fontSize: 8),
+                        ),
+                      ],
+                    ),
+                  ),
                 for (final v in corridor.vehicles)
                   Marker(
                     point: v.latLng,

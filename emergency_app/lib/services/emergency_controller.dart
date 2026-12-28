@@ -43,6 +43,7 @@ class EmergencyController extends ChangeNotifier {
   bool _localPause = false;
   bool _serverPaused = false;
   bool _resuming = false;
+  bool _locationSyncInFlight = false;
   bool _resumeRequested = false;
   DateTime? get lastGpsObserved => _lastGpsObserved;
   bool get hasKnownPosition =>
@@ -77,6 +78,8 @@ class EmergencyController extends ChangeNotifier {
 
   EmergencyType _emergencyType = EmergencyType.ambulance;
   EmergencyType get emergencyType => _emergencyType;
+  LatLng? _missionDestination;
+  LatLng? get missionDestination => _missionDestination;
 
   bool _realGpsEnabled = false;
   bool get realGpsEnabled => _realGpsEnabled;
@@ -293,6 +296,7 @@ class EmergencyController extends ChangeNotifier {
       _corridor = CorridorState.initial().copyWith(emergencyId: id);
       _lastServerMutation = null;
       _lastCorridorUpdateAt = null;
+      _missionDestination = null;
       _serverPaused = false;
       _localPause = false;
       _pauseGeneration = null;
@@ -335,12 +339,15 @@ class EmergencyController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> startMissionWithType(EmergencyType type) async {
+  Future<void> startMissionWithType(
+    EmergencyType type, {
+    LatLng? destination,
+  }) async {
     _emergencyType = type;
-    await startMission();
+    await startMission(destination: destination);
   }
 
-  Future<void> startMission() async {
+  Future<void> startMission({LatLng? destination}) async {
     if (_busy || _corridor.active) return;
     if (secureMode &&
         (!secureReady || !_realGpsEnabled || !_missionKnown || _syncing)) {
@@ -392,10 +399,12 @@ class EmergencyController extends ChangeNotifier {
         heading: heading,
         speedKmh: speed,
         observedAt: observedAt,
+        destination: destination,
       );
       if (resp['status'] != 'ACTIVE')
         throw StateError('Server did not confirm active mission.');
       _missionKnown = true;
+      _missionDestination = destination;
       _lastGpsObserved = observedAt;
       _startMissionClock();
       _applyLiveResponse(resp, active: true);
@@ -478,11 +487,13 @@ class EmergencyController extends ChangeNotifier {
           if (_corridor.active &&
               !_simEnabled &&
               !_pausePending &&
-              !_resuming) {
+              !_resuming &&
+              !_locationSyncInFlight) {
             final generation = _serverPaused ? _pauseGeneration : null;
             if (_serverPaused && (generation == null || !_resumeRequested))
               return;
             if (generation != null) _resuming = true;
+            _locationSyncInFlight = true;
             try {
               final response = await _api.updateEmergencyLocation(
                 host: _backendHost,
@@ -506,6 +517,7 @@ class EmergencyController extends ChangeNotifier {
                 notifyListeners();
               }
             } finally {
+              _locationSyncInFlight = false;
               _resuming = false;
             }
           }
@@ -582,6 +594,14 @@ class EmergencyController extends ChangeNotifier {
           final started = _parseUtc(snapshot['mission_started_at']);
           if (started != null) _missionStartedAt = started;
           _startMissionClock();
+          final dest = snapshot['destination'] as Map<String, dynamic>?;
+          final destCoords = dest?['coordinates'] as List<dynamic>?;
+          _missionDestination = destCoords != null && destCoords.length == 2
+              ? LatLng(
+                  (destCoords[1] as num).toDouble(),
+                  (destCoords[0] as num).toDouble(),
+                )
+              : null;
           final location = snapshot['location'] as Map<String, dynamic>?;
           final coordinates = location?['coordinates'] as List<dynamic>?;
           final geometry = {
@@ -798,6 +818,7 @@ class EmergencyController extends ChangeNotifier {
   }
 
   void _handleMissionStoppedState({bool markEnded = true}) {
+    _missionDestination = null;
     _clearLiveCorridor();
     _missionKnown = true;
     _localPause = false;

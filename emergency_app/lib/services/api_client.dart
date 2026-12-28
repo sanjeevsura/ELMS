@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:latlong2/latlong.dart';
 
 import 'server_endpoint.dart';
 
@@ -106,6 +107,7 @@ class EmergencyApiClient {
     required double heading,
     required double speedKmh,
     DateTime? observedAt,
+    LatLng? destination,
   }) async {
     final resp = await _post(
       _uri(host, '/api/emergency/start'),
@@ -117,6 +119,11 @@ class EmergencyApiClient {
         'longitude': longitude,
         'heading': heading,
         'speed_kmh': speedKmh,
+        if (destination != null)
+          'destination': {
+            'latitude': destination.latitude,
+            'longitude': destination.longitude,
+          },
         if (observedAt != null)
           'client_timestamp': observedAt.toUtc().toIso8601String(),
       }),
