@@ -1,0 +1,168 @@
+"""Vehicle registration, GPS smoothing update, and geospatial lookup service."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, List, Optional
+
+from app.database import db_manager
+from app.engine import engine
+from app.models import ActionType, VehicleLocationUpdateRequest, VehicleRegisterRequest
+from app.utils.geo_utils import haversine_distance_m
+from app.utils.time_utils import utc_iso
+
+logger = logging.getLogger(__name__)
+
+
+class VehicleService:
+    """Handles vehicle lifecycle and geospatial queries in MongoDB."""
+
+    async def register_vehicle(self, req: VehicleRegisterRequest) -> Dict[str, Any]:
+        db = db_manager.require_db()
+        now = utc_iso()
+        engine.gps_filter.reset(req.vehicle_id)
+        s_lat, s_lon = engine.gps_filter.update(
+            req.vehicle_id, req.latitude, req.longitude, bypass_jump_check=True
+        )
+
+        token = req.fcm_token or req.device_token
+        doc = {
+            "vehicle_id": req.vehicle_id,
+            "device_token": token,
+            "fcm_token": token,
+            "location": {"type": "Point", "coordinates": [s_lon, s_lat]},
+            "raw_location": {"type": "Point", "coordinates": [req.longitude, req.latitude]},
+            "heading": float(req.heading % 360.0),
+            "speed_kmh": float(req.speed_kmh),
+            "vehicle_type": req.vehicle_type,
+            "location_sharing": req.location_sharing,
+            "last_dispatched_action": ActionType.NO_ALERT.value,
+            "is_simulated": req.is_simulated,
+            "last_seen": now,
+            "updated_at": now,
+        }
+
+        existing = await db.vehicles.find_one({"vehicle_id": req.vehicle_id})
+        if existing:
+            await db.vehicles.update_one(
+                {"vehicle_id": req.vehicle_id},
+                {"$set": doc},
+            )
+            created_at = existing.get("created_at", now)
+        else:
+            doc["created_at"] = now
+            await db.vehicles.insert_one(doc)
+            created_at = now
+
+        doc["created_at"] = created_at
+        doc.pop("_id", None)
+        return doc
+
+    async def update_location(
+        self,
+        vehicle_id: str,
+        req: VehicleLocationUpdateRequest,
+        bypass_jump_check: bool = False,
+    ) -> Dict[str, Any]:
+        db = db_manager.require_db()
+        now = utc_iso()
+
+        existing = await db.vehicles.find_one({"vehicle_id": vehicle_id})
+        if not existing:
+            raise KeyError(f"Vehicle '{vehicle_id}' is not registered.")
+
+        s_lat, s_lon = engine.gps_filter.update(
+            vehicle_id,
+            req.latitude,
+            req.longitude,
+            bypass_jump_check=bypass_jump_check or req.is_simulated,
+        )
+
+        update_fields: Dict[str, Any] = {
+            "location": {"type": "Point", "coordinates": [s_lon, s_lat]},
+            "raw_location": {"type": "Point", "coordinates": [req.longitude, req.latitude]},
+            "heading": float(req.heading % 360.0),
+            "speed_kmh": float(req.speed_kmh),
+            "is_simulated": req.is_simulated,
+            "last_seen": now,
+            "updated_at": now,
+        }
+        if req.location_sharing is not None:
+            update_fields["location_sharing"] = req.location_sharing
+
+        await db.vehicles.update_one({"vehicle_id": vehicle_id}, {"$set": update_fields})
+        updated = await db.vehicles.find_one({"vehicle_id": vehicle_id}, {"_id": 0})
+        return updated or update_fields
+
+    async def update_fcm_token(self, vehicle_id: str, fcm_token: str) -> Dict[str, Any]:
+        """Store or refresh the FCM registration token for an existing vehicle."""
+        db = db_manager.require_db()
+        now = utc_iso()
+        existing = await db.vehicles.find_one({"vehicle_id": vehicle_id})
+        if not existing:
+            raise KeyError(f"Vehicle '{vehicle_id}' is not registered.")
+
+        await db.vehicles.update_one(
+            {"vehicle_id": vehicle_id},
+            {
+                "$set": {
+                    "fcm_token": fcm_token,
+                    "device_token": fcm_token,
+                    "fcm_updated_at": now,
+                    "updated_at": now,
+                }
+            },
+        )
+        updated = await db.vehicles.find_one({"vehicle_id": vehicle_id}, {"_id": 0})
+        return updated or {"vehicle_id": vehicle_id, "fcm_token": fcm_token, "updated_at": now}
+
+    async def get_nearby_vehicles(
+        self,
+        latitude: float,
+        longitude: float,
+        radius_m: float = 1000.0,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """Query nearby vehicles using MongoDB 2dsphere geospatial index."""
+        db = db_manager.require_db()
+
+        docs: List[Dict[str, Any]] = []
+        try:
+            cursor = db.vehicles.find(
+                {
+                    "location": {
+                        "$nearSphere": {
+                            "$geometry": {
+                                "type": "Point",
+                                "coordinates": [longitude, latitude],
+                            },
+                            "$maxDistance": radius_m,
+                        }
+                    }
+                },
+                {"_id": 0},
+            ).limit(limit)
+            docs = await cursor.to_list(length=limit)
+        except Exception:
+            # Fallback for mock drivers that do not implement $nearSphere
+            all_docs = await db.vehicles.find({}, {"_id": 0}).to_list(length=500)
+            for d in all_docs:
+                coords = d.get("location", {}).get("coordinates")
+                if coords and len(coords) == 2:
+                    dist = haversine_distance_m(latitude, longitude, coords[1], coords[0])
+                    if dist <= radius_m:
+                        d["distance_m"] = round(dist, 2)
+                        docs.append(d)
+            docs.sort(key=lambda x: x.get("distance_m", 0.0))
+            docs = docs[:limit]
+            return docs
+
+        for d in docs:
+            coords = d.get("location", {}).get("coordinates", [longitude, latitude])
+            d["distance_m"] = round(
+                haversine_distance_m(latitude, longitude, coords[1], coords[0]), 2
+            )
+        return docs
+
+
+vehicle_service = VehicleService()

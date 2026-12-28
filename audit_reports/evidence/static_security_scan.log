@@ -1,0 +1,68 @@
+﻿C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\routes\vehicles.py:8: VehicleFcmTokenRequest,
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\routes\vehicles.py:41: @router.post("/{vehicle_id}/fcm-token")
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\routes\vehicles.py:42: async def update_vehicle_fcm_token(vehicle_id: str, req: VehicleFcmTokenRequest) -> dict:
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\routes\vehicles.py:44: vehicle = await vehicle_service.update_fcm_token(vehicle_id, req.fcm_token or "")
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\routes\vehicles.py:46: "status": "token_updated",
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\routes\vehicles.py:48: "fcm_token_registered": bool(vehicle.get("fcm_token")),
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\services\corridor_service.py:86: token_map: Dict[str, Optional[str]] = {}
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\services\corridor_service.py:96: token_map[vid] = v.get("fcm_token") or v.get("device_token")
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\services\corridor_service.py:208: device_token=token_map.get(ev.vehicle_id),
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\services\vehicle_service.py:28: token = req.fcm_token or req.device_token
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\services\vehicle_service.py:31: "device_token": token,
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\services\vehicle_service.py:32: "fcm_token": token,
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\services\vehicle_service.py:97: async def update_fcm_token(self, vehicle_id: str, fcm_token: str) -> Dict[str, Any]:
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\services\vehicle_service.py:98: """Store or refresh the FCM registration token for an existing vehicle."""
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\services\vehicle_service.py:109: "fcm_token": fcm_token,
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\services\vehicle_service.py:110: "device_token": fcm_token,
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\app\services\vehicle_service.py:117: return updated or {"vehicle_id": vehicle_id, "fcm_token": fcm_token, "updated_at": now}
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\.env:7: MONGODB_URI=mongodb://localhost:27017
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\backend\.env.example:7: MONGODB_URI=mongodb://localhost:27017
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\emergency_app\lib\screens\settings_screen.dart:170: 'Use 10.0.2.2:8000 for Android emulator or computer LAN IP for physical devices.',
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\emergency_app\lib\screens\settings_screen.dart:180: hintText: '10.0.2.2:8000',
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\emergency_app\lib\screens\settings_screen.dart:195: label: const Text('Emulator (10.0.2.2:8000)', style: TextStyle(fontSize: 11)),
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\emergency_app\lib\screens\settings_screen.dart:196: onPressed: () => _hostController.text = '10.0.2.2:8000',
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\emergency_app\lib\screens\settings_screen.dart:199: label: const Text('Localhost (127.0.0.1:8000)', style: TextStyle(fontSize: 11)),
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\emergency_app\lib\services\emergency_controller.dart:23: static const String defaultHost = '10.0.2.2:8000';
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\emergency_app\lib\services\emergency_controller.dart:191: throw ArgumentError('Enter a valid host:port (e.g. 10.0.2.2:8000 or 192.168.1.50:8000)');
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_api_client.dart:70: String? fcmToken,
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_api_client.dart:78: 'fcm_token': ?fcmToken,
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_api_client.dart:91: Future<Map<String, dynamic>> updateFcmToken({
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_api_client.dart:94: required String fcmToken,
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_api_client.dart:98: _uri(host, '/api/vehicles/$vehicleId/fcm-token'),
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_api_client.dart:100: body: jsonEncode({'fcm_token': fcmToken}),
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_controller.dart:32: static const String defaultHost = '10.0.2.2:8000';
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_controller.dart:43: StreamSubscription<String>? _fcmTokenSub;
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_controller.dart:94: _fcmTokenSub = _push.tokenStream.listen((token) async {
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_controller.dart:95: if (_state.registered && token.isNotEmpty) {
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_controller.dart:97: await _api.updateFcmToken(
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_controller.dart:100: fcmToken: token,
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_controller.dart:160: throw ArgumentError('Enter a valid host:port (e.g. 10.0.2.2:8000)');
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_controller.dart:224: fcmToken: _push.currentToken,
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_controller.dart:227: final fcmToken = _push.currentToken;
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_controller.dart:228: if (fcmToken != null && fcmToken.isNotEmpty) {
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_controller.dart:230: await _api.updateFcmToken(
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_controller.dart:233: fcmToken: fcmToken,
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\driver_controller.dart:487: _fcmTokenSub?.cancel();
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:71: String? get currentToken;
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:72: Stream<String> get tokenStream;
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:92: final StreamController<String> _tokenController = StreamController<String>.broadcast();
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:95: StreamSubscription<String>? _tokenRefreshSub;
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:98: String? _currentToken;
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:102: String? get currentToken => _currentToken;
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:105: Stream<String> get tokenStream => _tokenController.stream;
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:142: _currentToken = await messaging.getToken();
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:143: if (_currentToken != null && _currentToken!.isNotEmpty) {
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:144: _tokenController.add(_currentToken!);
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:147: _tokenRefreshSub = messaging.onTokenRefresh.listen((newToken) {
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:148: _currentToken = newToken;
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:149: _tokenController.add(newToken);
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:200: _tokenRefreshSub?.cancel();
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:202: _tokenController.close();
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:208: final StreamController<String> _tokenController = StreamController<String>.broadcast();
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:213: String? get currentToken => null;
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:216: Stream<String> get tokenStream => _tokenController.stream;
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\services\push_notification_service.dart:232: _tokenController.close();
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\widgets\driver_settings_modal.dart:87: 'Configure backend host (10.0.2.2:8000 for emulator or LAN IP for physical phone) and driver alert channels.',
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\widgets\driver_settings_modal.dart:108: label: const Text('Emulator (10.0.2.2:8000)', style: TextStyle(fontSize: 11)),
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\widgets\driver_settings_modal.dart:109: onPressed: () => _hostController.text = '10.0.2.2:8000',
+C:\Users\sanje\Desktop\PROJECTS\ieee project 2\driver_app\lib\widgets\driver_settings_modal.dart:112: label: const Text('Localhost (127.0.0.1:8000)', style: TextStyle(fontSize: 11)),

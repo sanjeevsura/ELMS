@@ -1,0 +1,226 @@
+{
+  "mongo_version": "7.0.15",
+  "indexes": {
+    "emergencies": [
+      "_id_",
+      "emergencies_location_2dsphere",
+      "emergencies_id_unique",
+      "emergencies_status_updated"
+    ],
+    "vehicles": [
+      "_id_",
+      "vehicles_location_2dsphere",
+      "vehicles_id_unique",
+      "vehicles_last_seen",
+      "vehicles_is_simulated"
+    ],
+    "alerts": [
+      "_id_",
+      "alerts_id_unique",
+      "alerts_vehicle_created",
+      "alerts_emergency_created"
+    ],
+    "metrics": [
+      "_id_",
+      "metrics_run_cycle",
+      "metrics_timestamp"
+    ],
+    "acknowledgements": [
+      "_id_",
+      "ack_alert_unique",
+      "ack_vehicle_time"
+    ],
+    "simulation_runs": [
+      "_id_",
+      "sim_run_unique"
+    ]
+  },
+  "tests": [
+    {
+      "id": "LIVE-01",
+      "scenario": "Health & MongoDB 2dsphere index verification",
+      "status": "PASS",
+      "http_status": 200,
+      "rtt_ms": 7.63,
+      "detail": {
+        "status": "ok",
+        "app": "ELMS Backend",
+        "version": "1.0.0",
+        "schema_version": "1.0",
+        "timestamp": "2026-12-28T06:10:20.636947Z",
+        "database": {
+          "connected": true,
+          "database_name": "elms_database",
+          "indexes_initialized": true,
+          "error": null
+        },
+        "notifications": {
+          "fcm_enabled": true,
+          "fcm_initialized": false,
+          "fcm_error": "Firebase credentials file not found at 'firebase-service-account.json'.",
+          "credentials_path": "firebase-service-account.json",
+          "websocket_active": {
+            "emergency_clients": 0,
+            "driver_clients": 0,
+            "live_clients": 0
+          }
+        },
+        "simulation": {
+          "running": false,
+          "paused": false,
+          "simulation_run_id": null,
+          "scenario_id": null,
+          "emergency_id": null,
+          "auto_drive": true,
+          "tick_count": 0,
+          "vehicles": []
+        }
+      }
+    },
+    {
+      "id": "LIVE-02",
+      "scenario": "Empty DB non-existent resource error handling",
+      "status": "PASS",
+      "detail": {
+        "stop": 404,
+        "loc": 404,
+        "ack": 404
+      }
+    },
+    {
+      "id": "LIVE-03",
+      "scenario": "Input validation & unrealistic GPS jump rejection",
+      "status": "PASS",
+      "detail": {
+        "bad_lat": 422,
+        "bad_spd": 422,
+        "bad_id": 422,
+        "bad_tok": 422,
+        "gps_jump": 400
+      }
+    },
+    {
+      "id": "LIVE-04",
+      "scenario": "Duplicate vehicle upsert & duplicate emergency 409 conflict",
+      "status": "PASS",
+      "detail": {
+        "reg1": 200,
+        "reg2": 200,
+        "start1": 200,
+        "start_dup": 409
+      }
+    },
+    {
+      "id": "LIVE-05",
+      "scenario": "Full emergency lifecycle, WS targeted routing, ack RTT, and corridor deactivation",
+      "status": "PASS",
+      "detail": {
+        "ws_ping_ms": [
+          1.017,
+          0.561,
+          0.441,
+          0.392,
+          0.388
+        ],
+        "v102_events": [
+          "MISSION_STARTED",
+          "TARGETED_ALERT"
+        ],
+        "v999_events": [
+          "MISSION_STARTED"
+        ],
+        "ack_roundtrip_ms": 640.377,
+        "corridor_after_stop_status": "STOPPED"
+      }
+    },
+    {
+      "id": "LIVE-06",
+      "scenario": "Edge traffic geometries: stationary, behind-emergency, opposite, privacy",
+      "status": "INFO",
+      "detail": {
+        "BEHIND1": {
+          "distance_m": 80.0,
+          "longitudinal_m": -80.0,
+          "lateral_offset_m": 0.0,
+          "obstruction_score": 92.03,
+          "assigned_action": "MOVE_RIGHT_WHEN_SAFE",
+          "safety_status": "OBSTRUCTING"
+        },
+        "STAT1": {
+          "distance_m": 110.0,
+          "longitudinal_m": 110.0,
+          "lateral_offset_m": 0.0,
+          "obstruction_score": 89.04,
+          "assigned_action": "MOVE_RIGHT_WHEN_SAFE",
+          "safety_status": "OBSTRUCTING"
+        },
+        "OPP1": {
+          "distance_m": 180.0,
+          "longitudinal_m": 180.0,
+          "lateral_offset_m": 0.0,
+          "obstruction_score": 0.0,
+          "assigned_action": "NO_ALERT",
+          "safety_status": "OPPOSITE_DIRECTION"
+        },
+        "PRIV1": {
+          "distance_m": 320.0,
+          "longitudinal_m": 320.0,
+          "lateral_offset_m": 0.0,
+          "obstruction_score": 68.09,
+          "assigned_action": "GENERAL_WARNING",
+          "safety_status": "PRIVACY_FALLBACK"
+        }
+      }
+    },
+    {
+      "id": "LIVE-07",
+      "scenario": "Concurrent emergency sessions cross-contamination on stop",
+      "status": "FAIL",
+      "detail": {
+        "v_fire_action_before_stopping_amb001": "MOVE_RIGHT_WHEN_SAFE",
+        "v_fire_action_after_stopping_amb001": "NO_ALERT"
+      }
+    },
+    {
+      "id": "LIVE-08",
+      "scenario": "Deterministic 4-vehicle simulation (10s) & research metrics summary",
+      "status": "PASS",
+      "detail": {
+        "total_cycles": 11,
+        "total_baseline_alerts": 44,
+        "total_targeted_alerts": 33,
+        "alert_reduction_pct": 25.0,
+        "deduplicated_alert_reduction_pct": 84.09,
+        "engine_latency": {
+          "mean_ms": 0.312,
+          "median_ms": 0.272,
+          "p95_ms": 0.509,
+          "p99_ms": 0.62,
+          "min_ms": 0.212,
+          "max_ms": 0.648
+        },
+        "ws_latency": {
+          "mean_ms": 2.848,
+          "median_ms": 0.493,
+          "p95_ms": 10.099,
+          "p99_ms": 10.271,
+          "min_ms": 0.296,
+          "max_ms": 10.314
+        },
+        "csv_export_http": 200
+      }
+    },
+    {
+      "id": "LIVE-09",
+      "scenario": "20-vehicle 20-cycle live MongoDB update benchmark",
+      "status": "PASS",
+      "detail": {
+        "api_rtt_mean_ms": 66.391,
+        "api_rtt_p95_ms": 112.595,
+        "engine_calc_mean_ms": 4.817,
+        "engine_calc_max_ms": 19.359,
+        "server_total_mean_ms": 36.585
+      }
+    }
+  ]
+}

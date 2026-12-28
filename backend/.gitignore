@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+firebase/service_account.json
+*.pem
+*.key
+logs/*.log
+exports/*.csv
+.pytest_cache/
+.venv/
+venv/
