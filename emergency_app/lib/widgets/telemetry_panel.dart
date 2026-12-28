@@ -25,6 +25,7 @@ class TelemetryPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = ElmsPalette.of(context);
     final speedStr = corridor.active ? '${corridor.speedKmh.toStringAsFixed(0)} km/h' : '--';
     final calcStr = corridor.calcTimeMs != null ? '${corridor.calcTimeMs!.toStringAsFixed(2)} ms' : '--';
     final redStr = corridor.alertReductionPct != null ? '${corridor.alertReductionPct!.toStringAsFixed(0)}%' : '--';
@@ -57,7 +58,7 @@ class TelemetryPanel extends StatelessWidget {
                 label: 'NEARBY',
                 value: corridor.nearbyCount,
                 subLabel: nearbySub,
-                accent: HudColors.cyan,
+                accent: p.teal,
                 icon: Icons.radar_rounded,
               ),
             ),
@@ -67,7 +68,7 @@ class TelemetryPanel extends StatelessWidget {
                 label: 'OBSTRUCT',
                 value: obsCount,
                 subLabel: obsSub,
-                accent: (obsCount ?? 0) > 0 ? HudColors.crimson : HudColors.emerald,
+                accent: (obsCount ?? 0) > 0 ? p.red : p.emerald,
                 icon: Icons.warning_amber_rounded,
                 severityFraction: (corridor.nearbyCount ?? 0) > 0 && obsCount != null
                     ? (obsCount / corridor.nearbyCount!).clamp(0.0, 1.0)
@@ -80,7 +81,7 @@ class TelemetryPanel extends StatelessWidget {
                 label: 'INSTRUCTED',
                 value: instCount,
                 subLabel: instSub,
-                accent: (instCount ?? 0) > 0 ? HudColors.amber : HudColors.slate,
+                accent: (instCount ?? 0) > 0 ? p.amber : p.textSecondary,
                 icon: Icons.notifications_active_outlined,
               ),
             ),
@@ -90,38 +91,30 @@ class TelemetryPanel extends StatelessWidget {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
-            color: HudColors.background.withValues(alpha: 0.85),
+            color: p.surfaceSubtle,
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: HudColors.border),
+            border: Border.all(color: p.border),
           ),
           child: Row(
             children: [
               Expanded(child: _PerfStat(label: 'SPEED', value: speedStr)),
-              Expanded(
-                child: _PerfStat(
-                  label: 'ENGINE CALC',
-                  value: calcStr,
-                  color: HudColors.cyan,
-                ),
-              ),
-              Expanded(
-                child: _PerfStat(
-                  label: 'ALERT RED',
-                  value: redStr,
-                  color: HudColors.emerald,
-                ),
-              ),
+              Expanded(child: _PerfStat(label: 'ENGINE CALC', value: calcStr, color: p.teal)),
+              Expanded(child: _PerfStat(label: 'ALERT RED', value: redStr, color: p.emerald)),
               SizedBox(
                 width: 66,
                 height: 28,
                 child: calcTimeHistory.length >= 2
                     ? CustomPaint(
-                        painter: _LatencySparklinePainter(values: calcTimeHistory),
+                        painter: _LatencySparklinePainter(values: calcTimeHistory, lineColor: p.teal),
                       )
                     : Center(
                         child: Text(
                           corridor.active ? 'SAMPLING' : '--',
-                          style: HudTextStyles.monoSm.copyWith(fontSize: 8.5),
+                          style: TextStyle(
+                            color: p.textSecondary,
+                            fontSize: 9,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
                         ),
                       ),
               ),
@@ -152,13 +145,14 @@ class _OperationalKpi extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = ElmsPalette.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
       decoration: BoxDecoration(
-        color: HudColors.background.withValues(alpha: 0.88),
+        color: p.surfaceSubtle,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: (value ?? 0) > 0 ? accent.withValues(alpha: 0.45) : HudColors.border,
+          color: (value ?? 0) > 0 ? accent.withValues(alpha: 0.45) : p.border,
         ),
       ),
       child: Column(
@@ -174,40 +168,34 @@ class _OperationalKpi extends StatelessWidget {
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: HudTextStyles.labelSm.copyWith(fontSize: 9.5),
+                  style: TextStyle(
+                    color: p.textSecondary,
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.6,
+                  ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          if (value == null)
-            Text(
-              '--',
-              style: HudTextStyles.monoLg.copyWith(
-                fontSize: 19,
-                color: HudColors.textSecondary,
-              ),
-            )
-          else
-            TweenAnimationBuilder<int>(
-              tween: IntTween(begin: 0, end: value!),
-              duration: const Duration(milliseconds: 220),
-              builder: (context, animVal, _) => Text(
-                '$animVal',
-                style: HudTextStyles.monoLg.copyWith(
-                  fontSize: 19,
-                  color: value! > 0 ? accent : HudColors.textPrimary,
-                ),
-              ),
+          const SizedBox(height: 3),
+          Text(
+            value == null ? '--' : '$value',
+            style: TextStyle(
+              color: value == null ? p.textSecondary : (value! > 0 ? accent : p.textPrimary),
+              fontSize: 19,
+              fontWeight: FontWeight.w800,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
+          ),
           if (severityFraction != null) ...[
             const SizedBox(height: 3),
             ClipRRect(
               borderRadius: BorderRadius.circular(2),
               child: LinearProgressIndicator(
                 value: severityFraction,
-                minHeight: 2.5,
-                backgroundColor: HudColors.border,
+                minHeight: 3,
+                backgroundColor: p.border,
                 valueColor: AlwaysStoppedAnimation<Color>(accent),
               ),
             ),
@@ -217,9 +205,10 @@ class _OperationalKpi extends StatelessWidget {
             subLabel,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: HudTextStyles.monoSm.copyWith(
-              fontSize: 8.5,
-              color: HudColors.textSecondary,
+            style: TextStyle(
+              color: p.textSecondary,
+              fontSize: 9,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ],
@@ -232,26 +221,38 @@ class _PerfStat extends StatelessWidget {
   const _PerfStat({
     required this.label,
     required this.value,
-    this.color = HudColors.textPrimary,
+    this.color,
   });
 
   final String label;
   final String value;
-  final Color color;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
+    final p = ElmsPalette.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: HudTextStyles.labelSm.copyWith(fontSize: 8.5)),
+        Text(
+          label,
+          style: TextStyle(
+            color: p.textSecondary,
+            fontSize: 9,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.5,
+          ),
+        ),
         const SizedBox(height: 1),
         Text(
           value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: HudTextStyles.monoMd.copyWith(color: color, fontSize: 12.5),
+          style: TextStyle(
+            color: color ?? p.textPrimary,
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
       ],
     );
@@ -259,21 +260,22 @@ class _PerfStat extends StatelessWidget {
 }
 
 class _LatencySparklinePainter extends CustomPainter {
-  _LatencySparklinePainter({required this.values});
+  _LatencySparklinePainter({required this.values, required this.lineColor});
+
   final List<double> values;
+  final Color lineColor;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (values.length < 2) return;
-    final maxV = math.max(values.reduce(math.max), 0.5);
-    final minV = math.min(values.reduce(math.min), 0.0);
-    final span = math.max(maxV - minV, 0.25);
+    final minV = values.reduce(math.min);
+    final maxV = math.max(values.reduce(math.max), minV + 0.2);
 
     final path = Path();
     for (var i = 0; i < values.length; i++) {
       final x = (i / (values.length - 1)) * size.width;
-      final norm = ((values[i] - minV) / span).clamp(0.0, 1.0);
-      final y = size.height - 3 - norm * (size.height - 6);
+      final norm = (values[i] - minV) / (maxV - minV);
+      final y = size.height - norm * (size.height - 4) - 2;
       if (i == 0) {
         path.moveTo(x, y);
       } else {
@@ -281,18 +283,15 @@ class _LatencySparklinePainter extends CustomPainter {
       }
     }
 
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = HudColors.cyan
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.6
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round,
-    );
+    final strokePaint = Paint()
+      ..color = lineColor
+      ..strokeWidth = 1.8
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    canvas.drawPath(path, strokePaint);
   }
 
   @override
   bool shouldRepaint(covariant _LatencySparklinePainter oldDelegate) =>
-      oldDelegate.values.length != values.length || oldDelegate.values.last != values.last;
+      oldDelegate.values != values;
 }

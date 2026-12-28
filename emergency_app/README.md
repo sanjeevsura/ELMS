@@ -1,17 +1,16 @@
-# ELMS Emergency Vehicle Dispatch App (`AMB001`)
+# ELMS COMMAND — Emergency Operations Console (`emergency_app`)
 
-Standalone Flutter application for emergency vehicle operators (`AMBULANCE`, `FIRE`, `POLICE`).
+Standalone Flutter application for authorized emergency vehicle operators (`AMBULANCE`, `FIRE`, `POLICE`).
 
-## Features
+> **Advisory Notice:** ELMS predicts a 7 m advisory alert corridor from telemetry. It does not control traffic signals, verify lane availability, or guarantee physical clearance.
 
-- Dark automotive HUD (`#090D16`) with live measured WebSocket ping latency (`ONLINE · <ms>`).
-- Configurable backend host (`10.0.2.2:8000` emulator default or LAN IP) persisted in `shared_preferences` with live `/health` connection testing.
-- Dark-tinted OpenStreetMap (`flutter_map`) displaying:
-  - `AMB001` pulsing radar ring & directional heading cone.
-  - Authoritative 30-second predicted trajectory & 7m corridor polygon from backend.
-  - Color-coded surrounding vehicle markers (Crimson = Obstructing, Amber = Adjacent Stay, Slate = Ignored/Opposite).
-- Real GPS streaming via `geolocator` and one-tap `Demo Traffic Sim` calling `POST /api/sim/scenario`.
-- Live telemetry deck (`Speed`, `Engine Calc (ms)`, `Alert Reduction (%)`) and animated KPI counters (`Nearby`, `Obstructing`, `Instructed`).
+## Key Capabilities
+
+- **Calm High-Contrast Design System:** Warm Ivory (`#F7F8F2`), Porcelain (`#FFFFFF`), and Pale Sage (`#E8EFE6`) default day theme with an optional Low-Light Olive theme (`#1D2420` — no pure black or dark blue) and reduced-motion support.
+- **Anonymous Session Auth & Readiness Hub (`ReadinessHubScreen`):** Authenticates unit identity via `POST /api/auth/session` and displays live readiness for Backend API, MongoDB geospatial store, WebSocket latency, GPS permission/accuracy, and backend FCM initialization.
+- **Mission Setup & Route Preview (`MissionActivationScreen`):** Separates unit ID (`AMB001`) from optional dispatch classification, offers one-tap preset destinations (zero typing while moving), previews OSRM/geodesic routes via `POST /api/emergency/route-preview`, switches cleanly between **Live Prototype** and **Isolated Research Simulation**, and validates preflight readiness.
+- **Live Operations Map (`EmergencyMap`):** Displays unit position with GPS uncertainty halo (`CircleLayer`), directional heading cone, 6 predicted waypoints, 7 m corridor polygon, route preview, and tappable pseudonymous vehicle markers.
+- **Mission Closure & Completion Report (`MissionReportScreen`):** Stops only the active mission (`POST /api/emergency/stop`), preserves concurrent missions, fetches `GET /api/emergency/{id}/report` (duration, unique instructed vehicles, provider accepted vs. confirmed device receipts, acknowledgements, RTT), and supports JSON report export.
 
 ## Setup & Verification
 
@@ -20,5 +19,5 @@ cd emergency_app
 flutter pub get
 flutter analyze
 flutter test
-flutter run
+flutter build apk --debug
 ```

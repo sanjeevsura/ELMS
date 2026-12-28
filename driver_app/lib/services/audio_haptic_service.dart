@@ -2,22 +2,33 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:vibration/vibration.dart';
 
+import '../widgets/elms_components.dart';
+
 class AudioHapticService {
   AudioHapticService({FlutterTts? tts}) : _tts = tts ?? FlutterTts();
 
   final FlutterTts _tts;
   bool _initialized = false;
+  String _activeLang = 'en';
 
   bool soundEnabled = true;
   bool hapticsEnabled = true;
+  String languageCode = 'en';
 
   Future<void> initialize() async {
-    if (_initialized) return;
+    if (_initialized && _activeLang == languageCode) return;
     try {
-      await _tts.setLanguage('en-US');
+      final locale = ElmsLocalizedPhrases.ttsLocales[languageCode] ?? 'en-US';
+      final avail = await _tts.isLanguageAvailable(locale);
+      if (avail == true || avail == 1) {
+        await _tts.setLanguage(locale);
+      } else {
+        await _tts.setLanguage('en-US');
+      }
       await _tts.setSpeechRate(0.52);
       await _tts.setVolume(1.0);
       await _tts.setPitch(1.0);
+      _activeLang = languageCode;
       _initialized = true;
     } catch (e) {
       debugPrint('TTS initialization skipped: $e');
@@ -35,15 +46,15 @@ class AudioHapticService {
     }
   }
 
+  Future<void> previewAlertSample() async {
+    await triggerForAction('GENERAL_WARNING');
+  }
+
   Future<void> _speakAction(String action) async {
-    final phrase = switch (action) {
-      'MOVE_LEFT_WHEN_SAFE' => 'Emergency vehicle approaching. Move left when safe.',
-      'MOVE_RIGHT_WHEN_SAFE' => 'Emergency vehicle approaching. Move right when safe.',
-      'SLOW_DOWN_AND_KEEP_CLEAR' => 'Emergency vehicle critical proximity. Slow down and keep clear.',
-      'STAY_IN_LANE' => 'Emergency vehicle passing adjacent. Stay in your lane.',
-      'GENERAL_WARNING' => 'Emergency vehicle nearby. Check surroundings and clear lane.',
-      _ => '',
-    };
+    var phrase = ElmsLocalizedPhrases.ttsPhrase(languageCode, action);
+    if (phrase.isEmpty) {
+      phrase = ElmsLocalizedPhrases.ttsPhrase('en', action);
+    }
     if (phrase.isEmpty) return;
     try {
       await initialize();

@@ -225,3 +225,11 @@ async def test_route_preview_and_research_endpoints(isolated_db):
         assert bench.status_code == 200
         bdata = bench.json()
         assert len(bdata["results"]) == 4
+
+        ctrl_html = client.get("/control/")
+        assert ctrl_html.status_code == 200
+        assert "ELMS CONTROL" in ctrl_html.text
+
+        web_html = client.get("/web/")
+        assert web_html.status_code == 200
+        assert "ELMS WEB" in web_html.text

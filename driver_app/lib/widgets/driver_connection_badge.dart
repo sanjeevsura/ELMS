@@ -15,25 +15,29 @@ class DriverConnectionBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = DriverPalette.of(context);
     final Color color;
+    final Color bg;
     final String label;
     switch (status) {
       case DriverWsStatus.connected:
-        color = DriverHudColors.emerald;
-        label = latencyMs != null ? 'CONNECTED · ${latencyMs}ms' : 'CONNECTED';
+        color = p.emerald;
+        bg = p.softMint;
+        label = latencyMs != null ? 'LIVE · ${latencyMs}ms' : 'LIVE';
       case DriverWsStatus.connecting:
-        color = DriverHudColors.amber;
-        label = 'CONNECTING';
+        color = p.amber;
+        bg = p.amberContainer;
+        label = 'LINKING';
       case DriverWsStatus.disconnected:
-        color = DriverHudColors.crimson;
+        color = p.red;
+        bg = p.redContainer;
         label = 'OFFLINE';
     }
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 220),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
+        color: bg,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: color.withValues(alpha: 0.45)),
       ),
@@ -54,8 +58,8 @@ class DriverConnectionBadge extends StatelessWidget {
               style: TextStyle(
                 color: color,
                 fontSize: 10,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.5,
+                fontWeight: FontWeight.w800,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ),

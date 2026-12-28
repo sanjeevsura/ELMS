@@ -24,9 +24,9 @@ enum EmergencyType {
 }
 
 enum MapLayerStyle {
-  tacticalDark('Tactical Dark'),
-  nightContrast('Night Contrast'),
-  standardOsm('Daylight OSM');
+  standardOsm('Daylight OSM'),
+  crispSage('Crisp Sage'),
+  lowLightOlive('Low-Light Olive');
 
   const MapLayerStyle(this.label);
   final String label;
@@ -42,6 +42,151 @@ enum MissionPhase {
 
   const MissionPhase(this.label);
   final String label;
+}
+
+class DestinationPreset {
+  const DestinationPreset({
+    required this.id,
+    required this.name,
+    required this.subtitle,
+    required this.location,
+  });
+
+  final String id;
+  final String name;
+  final String subtitle;
+  final LatLng location;
+
+  static const List<DestinationPreset> defaults = [
+    DestinationPreset(
+      id: 'hosp_east',
+      name: 'District General Hospital (East)',
+      subtitle: '2.2 km · East Arterial Corridor',
+      location: LatLng(12.9716, 77.6146),
+    ),
+    DestinationPreset(
+      id: 'trauma_north',
+      name: 'Regional Trauma Center (North)',
+      subtitle: '1.8 km · Ring Road Junction',
+      location: LatLng(12.9875, 77.5960),
+    ),
+    DestinationPreset(
+      id: 'civic_south',
+      name: 'Civil Medical Hub (South)',
+      subtitle: '1.5 km · Station Approach',
+      location: LatLng(12.9580, 77.5946),
+    ),
+  ];
+}
+
+class RoutePreviewModel {
+  const RoutePreviewModel({
+    required this.provider,
+    required this.roadMatched,
+    required this.distanceM,
+    required this.durationSec,
+    required this.routePoints,
+    required this.disclaimer,
+  });
+
+  final String provider;
+  final bool roadMatched;
+  final double distanceM;
+  final double durationSec;
+  final List<LatLng> routePoints;
+  final String disclaimer;
+
+  factory RoutePreviewModel.fromJson(Map<String, dynamic> json) {
+    final rawPts = json['route_points'] as List<dynamic>? ?? const [];
+    final pts = <LatLng>[];
+    for (final pt in rawPts) {
+      if (pt is Map<String, dynamic>) {
+        pts.add(LatLng((pt['latitude'] as num).toDouble(), (pt['longitude'] as num).toDouble()));
+      }
+    }
+    return RoutePreviewModel(
+      provider: json['provider'] as String? ?? 'fallback_geodesic',
+      roadMatched: json['road_matched'] == true,
+      distanceM: (json['distance_m'] as num?)?.toDouble() ?? 0.0,
+      durationSec: (json['duration_sec'] as num?)?.toDouble() ?? 0.0,
+      routePoints: pts,
+      disclaimer: json['disclaimer'] as String? ?? 'Advisory route preview only.',
+    );
+  }
+}
+
+class MissionReportModel {
+  const MissionReportModel({
+    required this.emergencyId,
+    required this.vehicleId,
+    required this.emergencyType,
+    required this.status,
+    required this.isSimulated,
+    required this.durationSec,
+    required this.totalAlertsDispatched,
+    required this.uniqueInstructedVehicles,
+    required this.providerAcceptedCount,
+    required this.confirmedDeviceReceipts,
+    required this.displayedCount,
+    required this.acknowledgedCount,
+    this.ackRoundtripMeanMs,
+    this.ackRoundtripMaxMs,
+    required this.advisoryNote,
+    required this.rawJson,
+  });
+
+  final String emergencyId;
+  final String vehicleId;
+  final String emergencyType;
+  final String status;
+  final bool isSimulated;
+  final double durationSec;
+  final int totalAlertsDispatched;
+  final int uniqueInstructedVehicles;
+  final int providerAcceptedCount;
+  final int confirmedDeviceReceipts;
+  final int displayedCount;
+  final int acknowledgedCount;
+  final double? ackRoundtripMeanMs;
+  final double? ackRoundtripMaxMs;
+  final String advisoryNote;
+  final Map<String, dynamic> rawJson;
+
+  factory MissionReportModel.fromJson(Map<String, dynamic> json) {
+    return MissionReportModel(
+      emergencyId: json['emergency_id'] as String? ?? 'AMB001',
+      vehicleId: json['vehicle_id'] as String? ?? 'AMB001',
+      emergencyType: json['emergency_type'] as String? ?? 'AMBULANCE',
+      status: json['status'] as String? ?? 'STOPPED',
+      isSimulated: json['is_simulated'] == true,
+      durationSec: (json['duration_sec'] as num?)?.toDouble() ?? 0.0,
+      totalAlertsDispatched: (json['total_alerts_dispatched'] as num?)?.toInt() ?? 0,
+      uniqueInstructedVehicles: (json['unique_instructed_vehicles'] as num?)?.toInt() ?? 0,
+      providerAcceptedCount: (json['provider_accepted_count'] as num?)?.toInt() ?? 0,
+      confirmedDeviceReceipts: (json['confirmed_device_receipts'] as num?)?.toInt() ?? 0,
+      displayedCount: (json['displayed_count'] as num?)?.toInt() ?? 0,
+      acknowledgedCount: (json['acknowledged_count'] as num?)?.toInt() ?? 0,
+      ackRoundtripMeanMs: (json['ack_roundtrip_mean_ms'] as num?)?.toDouble(),
+      ackRoundtripMaxMs: (json['ack_roundtrip_max_ms'] as num?)?.toDouble(),
+      advisoryNote: json['advisory_note'] as String? ??
+          'Acknowledgements confirm device receipt only, not physical lane clearance.',
+      rawJson: json,
+    );
+  }
+}
+
+class TimelineEventEntry {
+  const TimelineEventEntry({
+    required this.timestamp,
+    required this.title,
+    required this.detail,
+    required this.category,
+  });
+
+  final DateTime timestamp;
+  final String title;
+  final String detail;
+  final String category;
 }
 
 class WaypointModel {
@@ -82,9 +227,11 @@ class TrackedVehicle {
     required this.assignedAction,
     required this.safetyStatus,
     required this.reason,
+    this.alertSeverity = 'NOMINAL',
     this.lateralOffsetM = 0.0,
     this.locationSharing = true,
     this.isSimulated = false,
+    this.gpsAccuracyM,
   });
 
   final String vehicleId;
@@ -98,9 +245,11 @@ class TrackedVehicle {
   final String assignedAction;
   final String safetyStatus;
   final String reason;
+  final String alertSeverity;
   final double lateralOffsetM;
   final bool locationSharing;
   final bool isSimulated;
+  final double? gpsAccuracyM;
 
   LatLng get latLng => LatLng(latitude, longitude);
 
@@ -127,9 +276,11 @@ class TrackedVehicle {
       assignedAction: json['assigned_action'] as String? ?? 'NO_ALERT',
       safetyStatus: json['safety_status'] as String? ?? 'CLEAR',
       reason: json['reason'] as String? ?? '',
+      alertSeverity: json['alert_severity'] as String? ?? 'NOMINAL',
       lateralOffsetM: (json['lateral_offset_m'] as num?)?.toDouble() ?? 0.0,
       locationSharing: json['location_sharing'] != false,
       isSimulated: json['is_simulated'] == true,
+      gpsAccuracyM: (json['gps_accuracy_m'] as num?)?.toDouble(),
     );
   }
 }
@@ -149,6 +300,8 @@ class CorridorState {
     this.instructedCount,
     this.calcTimeMs,
     this.alertReductionPct,
+    this.gpsUncertaintyM,
+    this.destination,
   });
 
   final String emergencyId;
@@ -164,6 +317,8 @@ class CorridorState {
   final int? instructedCount;
   final double? calcTimeMs;
   final double? alertReductionPct;
+  final double? gpsUncertaintyM;
+  final LatLng? destination;
 
   factory CorridorState.initial() => const CorridorState(
         emergencyId: 'AMB001',
@@ -190,7 +345,10 @@ class CorridorState {
     int? instructedCount,
     double? calcTimeMs,
     double? alertReductionPct,
+    double? gpsUncertaintyM,
+    LatLng? destination,
     bool clearMetrics = false,
+    bool clearDestination = false,
   }) {
     return CorridorState(
       emergencyId: emergencyId ?? this.emergencyId,
@@ -206,6 +364,8 @@ class CorridorState {
       instructedCount: clearMetrics ? null : (instructedCount ?? this.instructedCount),
       calcTimeMs: clearMetrics ? null : (calcTimeMs ?? this.calcTimeMs),
       alertReductionPct: clearMetrics ? null : (alertReductionPct ?? this.alertReductionPct),
+      gpsUncertaintyM: gpsUncertaintyM ?? this.gpsUncertaintyM,
+      destination: clearDestination ? null : (destination ?? this.destination),
     );
   }
 
@@ -233,10 +393,12 @@ class HealthCheckResult {
     required this.dbConnected,
     required this.latencyMs,
     required this.message,
+    this.fcmInitialized = false,
   });
 
   final bool reachable;
   final bool dbConnected;
   final int latencyMs;
   final String message;
+  final bool fcmInitialized;
 }

@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ELMS CONTROL — Authority Command &amp; Research Laboratory</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="/control/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Primary navigation">
+      <div class="brand">
+        <div class="brand-badge">E</div>
+        <div>
+          <div class="brand-title">ELMS CONTROL</div>
+          <div class="brand-sub">Authority &amp; Research Console</div>
+        </div>
+      </div>
+      <nav class="nav-list" id="navList">
+        <button class="nav-item active" data-tab="overview">Overview</button>
+        <button class="nav-item" data-tab="live">Live Operations</button>
+        <button class="nav-item" data-tab="emergencies">Active Emergencies</button>
+        <button class="nav-item" data-tab="vehicles">Vehicles &amp; Units</button>
+        <button class="nav-item" data-tab="alerts">Alerts &amp; Receipts</button>
+        <button class="nav-item" data-tab="history">Incident History</button>
+        <button class="nav-item" data-tab="research">Research Laboratory</button>
+        <button class="nav-item" data-tab="health">System Health</button>
+        <button class="nav-item" data-tab="audit">Audit Logs</button>
+        <button class="nav-item" data-tab="settings">Settings</button>
+      </nav>
+      <div class="sidebar-footer">
+        <span class="status-pill" id="connPill">Checking backend...</span>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div>
+          <h1 id="pageTitle">System Overview</h1>
+          <p class="subtitle">Single authoritative FastAPI + MongoDB telemetry (advisory only)</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="badge" id="authRoleBadge">Role: authority</span>
+          <button class="btn btn-secondary" id="refreshBtn">Refresh Now</button>
+        </div>
+      </header>
+
+      <section class="tab-panel active" id="tab-overview">
+        <div class="kpi-grid" id="overviewKpis"></div>
+        <div class="card">
+          <h2>Operational Readiness &amp; Advisory Scope</h2>
+          <p class="muted">
+            ELMS is a software-only advisory platform. Acknowledgements confirm device receipt, not physical lane clearance.
+            All research simulations run in isolated synthetic namespaces and never contaminate live operational records.
+          </p>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-live">
+        <div class="card map-card">
+          <div class="card-header">
+            <h2>Live Operations Map</h2>
+            <span class="badge" id="liveMapStatus">Awaiting live snapshot</span>
+          </div>
+          <div id="liveMap" class="map-box"></div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-emergencies">
+        <div class="card">
+          <h2>Active Emergencies</h2>
+          <div id="activeEmergenciesTable"></div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-vehicles">
+        <div class="card">
+          <h2>Authorize Emergency Unit</h2>
+          <form id="enrollForm" class="inline-form">
+            <input type="text" id="enrollId" placeholder="Unit ID (e.g. AMB002)" required />
+            <select id="enrollType">
+              <option value="AMBULANCE">AMBULANCE</option>
+              <option value="FIRE">FIRE</option>
+              <option value="POLICE">POLICE</option>
+            </select>
+            <input type="text" id="enrollAgency" placeholder="Agency Name" value="Municipal EMS" />
+            <button type="submit" class="btn btn-primary">Authorize Unit</button>
+          </form>
+        </div>
+        <div class="card">
+          <h2>Authorized Emergency Units &amp; Participating Vehicles (Tokens Redacted)</h2>
+          <div id="vehiclesTable"></div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-alerts">
+        <div class="card">
+          <h2>Recent Advisories &amp; Delivery State</h2>
+          <div id="alertsTable"></div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-history">
+        <div class="card">
+          <h2>Incident History &amp; Completion Reports</h2>
+          <div id="historyTable"></div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-research">
+        <div class="research-watermark">ISOLATED RESEARCH LABORATORY — SYNTHETIC DATA ONLY</div>
+        <div class="card">
+          <h2>Configurable Scenario Runner &amp; Replay</h2>
+          <form id="researchScenarioForm" class="form-grid">
+            <label>Scenario
+              <select id="resScenario"></select>
+            </label>
+            <label>Algorithm Version
+              <select id="resAlgorithm">
+                <option value="baseline_v1">IEEE Baseline + Ahead Filter (baseline_v1)</option>
+                <option value="road_aware_v2">Road-Aware Polyline (road_aware_v2)</option>
+                <option value="uncertainty_aware_v3">GPS Uncertainty-Aware (uncertainty_aware_v3)</option>
+              </select>
+            </label>
+            <label>Vehicles (N)
+              <input type="number" id="resCount" value="20" min="2" max="1000" />
+            </label>
+            <label>Seed
+              <input type="number" id="resSeed" value="42" min="0" />
+            </label>
+            <label>GPS Noise (m)
+              <input type="number" id="resNoise" value="2.0" min="0" max="30" step="0.5" />
+            </label>
+            <label>Stale Fraction
+              <input type="number" id="resStale" value="0.1" min="0" max="0.5" step="0.05" />
+            </label>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">Run Isolated Scenario</button>
+              <button type="button" id="runBenchBtn" class="btn btn-secondary">Run Multi-Scale Benchmark (N=10..250)</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card" id="replayCard" style="display:none;">
+          <div class="card-header">
+            <h2>Scenario Classification &amp; Timeline Scrubber</h2>
+            <span class="badge" id="replaySummaryBadge"></span>
+          </div>
+          <div class="scrubber-row">
+            <label for="tickScrubber">Replay Tick:</label>
+            <input type="range" id="tickScrubber" min="0" max="0" value="0" />
+            <span id="tickLabel" class="tabular">Tick 1</span>
+          </div>
+          <div id="researchMetricsBox"></div>
+        </div>
+
+        <div class="card" id="benchCard" style="display:none;">
+          <div class="card-header">
+            <h2>Multi-Algorithm &amp; Multi-Scale Benchmark Comparison</h2>
+            <a id="benchCsvLink" class="btn btn-secondary" target="_blank">Download CSV</a>
+          </div>
+          <div id="benchTable"></div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-health">
+        <div class="card">
+          <h2>Authoritative System Health Checks</h2>
+          <pre id="healthJson" class="code-box">Loading...</pre>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-audit">
+        <div class="card">
+          <h2>Operational &amp; Security Audit Trail</h2>
+          <div id="auditTable"></div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-settings">
+        <div class="card">
+          <h2>Control Console Connection</h2>
+          <form id="settingsForm" class="inline-form">
+            <input type="text" id="apiBaseInput" value="" placeholder="Backend Base URL (leave empty for same origin)" />
+            <button type="submit" class="btn btn-primary">Apply &amp; Authenticate</button>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/control/app.js"></script>
+</body>
+</html>

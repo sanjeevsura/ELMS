@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 
 import '../core/theme/hud_theme.dart';
@@ -13,10 +11,12 @@ class MissionCommandDeck extends StatelessWidget {
     super.key,
     required this.controller,
     required this.onOpenMissionActivation,
+    this.onStopConfirmed,
   });
 
   final EmergencyController controller;
   final VoidCallback onOpenMissionActivation;
+  final VoidCallback? onStopConfirmed;
 
   String _formatDuration(Duration d) {
     final mins = d.inMinutes.remainder(60).toString().padLeft(2, '0');
@@ -26,159 +26,156 @@ class MissionCommandDeck extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = ElmsPalette.of(context);
     final corridor = controller.corridor;
     final active = corridor.active;
     final expanded = controller.deckExpanded;
     final maxHeight = MediaQuery.of(context).size.height * (expanded ? 0.50 : 0.24);
 
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: Container(
-          constraints: BoxConstraints(maxHeight: maxHeight),
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-          decoration: BoxDecoration(
-            color: HudColors.surface.withValues(alpha: 0.93),
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-            border: const Border(
-              top: BorderSide(color: HudColors.border, width: 1.1),
-            ),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Top Mission Status Bar + Expand/Collapse Control
-              InkWell(
-                onTap: controller.toggleDeckExpanded,
-                borderRadius: BorderRadius.circular(8),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Row(
-                    children: [
+    return Container(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        border: Border(top: BorderSide(color: p.border, width: 1.2)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            onTap: controller.toggleDeckExpanded,
+            borderRadius: BorderRadius.circular(8),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 9,
+                      height: 9,
+                      decoration: BoxDecoration(
+                        color: active
+                            ? p.red
+                            : (controller.wsStatus == WsConnectionStatus.connected ? p.emerald : p.amber),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            active ? 'MISSION ACTIVE' : 'MISSION READY',
+                            style: TextStyle(
+                              color: active ? p.red : p.emerald,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.8,
+                            ),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            active
+                                ? '${corridor.emergencyId} · ${controller.emergencyType.apiValue} · ${_formatDuration(controller.missionElapsed)}'
+                                : '${corridor.emergencyId} · Backend: ${controller.wsStatus == WsConnectionStatus.connected ? "Connected" : "Offline"} · GPS: ${controller.gpsStatus.available ? "Available" : controller.gpsStatus.permissionLabel}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: p.textSecondary,
+                              fontSize: 10.5,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (controller.simEnabled)
                       Container(
-                        width: 8,
-                        height: 8,
+                        margin: const EdgeInsets.only(right: 6),
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
-                          color: active
-                              ? HudColors.crimson
-                              : (controller.wsStatus == WsConnectionStatus.connected
-                                  ? HudColors.emerald
-                                  : HudColors.amber),
-                          shape: BoxShape.circle,
+                          color: p.amberContainer,
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(color: p.amber.withValues(alpha: 0.5)),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              active ? 'MISSION ACTIVE' : 'MISSION READY',
-                              style: TextStyle(
-                                color: active ? HudColors.crimson : HudColors.emerald,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 1.0,
-                              ),
-                            ),
-                            const SizedBox(height: 1),
-                            Text(
-                              active
-                                  ? '${corridor.emergencyId}  ·  ${controller.emergencyType.apiValue}  ·  ${_formatDuration(controller.missionElapsed)}'
-                                  : '${corridor.emergencyId}  ·  Backend: ${controller.wsStatus == WsConnectionStatus.connected ? "Connected" : "Offline"}  ·  GPS: ${controller.gpsStatus.available ? "Available" : controller.gpsStatus.permissionLabel}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: HudTextStyles.monoSm.copyWith(fontSize: 10),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (controller.simEnabled)
-                        Container(
-                          margin: const EdgeInsets.only(right: 6),
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: HudColors.amber.withValues(alpha: 0.16),
-                            borderRadius: BorderRadius.circular(5),
-                            border: Border.all(color: HudColors.amber.withValues(alpha: 0.6)),
-                          ),
-                          child: Text(
-                            'SIM · 4 VEH',
-                            style: HudTextStyles.monoSm.copyWith(
-                              color: HudColors.amber,
-                              fontSize: 9,
-                              fontWeight: FontWeight.w700,
-                            ),
+                        child: Text(
+                          'SIM · 4 VEH',
+                          style: TextStyle(
+                            color: p.amber,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
-                      Icon(
-                        expanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_up,
-                        color: HudColors.textSecondary,
-                        size: 20,
                       ),
-                    ],
-                  ),
+                    Icon(
+                      expanded ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_up,
+                      color: p.textSecondary,
+                      size: 22,
+                    ),
+                  ],
                 ),
               ),
+            ),
+          ),
 
-              if (expanded)
-                Flexible(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.only(top: 8, bottom: 10),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
+          if (expanded)
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.only(top: 8, bottom: 10),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TelemetryPanel(
+                      corridor: corridor,
+                      nearbyDelta: controller.nearbyDelta,
+                      resolvedObstructions: controller.resolvedObstructions,
+                      acknowledgedCount: controller.acknowledgedCount,
+                      pendingAckCount: controller.pendingAckCount,
+                      calcTimeHistory: controller.calcTimeHistory,
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
                       children: [
-                        TelemetryPanel(
-                          corridor: corridor,
-                          nearbyDelta: controller.nearbyDelta,
-                          resolvedObstructions: controller.resolvedObstructions,
-                          acknowledgedCount: controller.acknowledgedCount,
-                          pendingAckCount: controller.pendingAckCount,
-                          calcTimeHistory: controller.calcTimeHistory,
+                        Expanded(
+                          child: _SourceSwitchTile(
+                            label: 'Real GPS',
+                            sublabel: controller.realGpsEnabled
+                                ? 'LIVE FIX'
+                                : controller.gpsStatus.permissionLabel,
+                            value: controller.realGpsEnabled,
+                            activeColor: p.emerald,
+                            onChanged: controller.toggleRealGps,
+                          ),
                         ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _SourceSwitchTile(
-                                label: 'Real GPS',
-                                sublabel: controller.realGpsEnabled
-                                    ? 'LIVE FIX'
-                                    : controller.gpsStatus.permissionLabel,
-                                value: controller.realGpsEnabled,
-                                activeColor: HudColors.emerald,
-                                onChanged: controller.toggleRealGps,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: _SourceSwitchTile(
-                                label: 'Demo Traffic Sim',
-                                sublabel: controller.simEnabled ? '4 VEHICLES' : 'INDOOR DEMO',
-                                value: controller.simEnabled,
-                                activeColor: HudColors.amber,
-                                onChanged: controller.toggleSimulation,
-                              ),
-                            ),
-                          ],
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _SourceSwitchTile(
+                            label: 'Demo Traffic Sim',
+                            sublabel: controller.simEnabled ? '4 VEHICLES' : 'ISOLATED SIM',
+                            value: controller.simEnabled,
+                            activeColor: p.amber,
+                            onChanged: controller.toggleSimulation,
+                          ),
                         ),
                       ],
                     ),
-                  ),
-                )
-              else
-                const SizedBox(height: 8),
-
-              MissionControlButton(
-                active: active,
-                busy: controller.busy,
-                onStartPressed: onOpenMissionActivation,
-                onStopConfirmed: controller.stopMission,
+                  ],
+                ),
               ),
-            ],
+            )
+          else
+            const SizedBox(height: 8),
+
+          MissionControlButton(
+            active: active,
+            busy: controller.busy,
+            onStartPressed: onOpenMissionActivation,
+            onStopConfirmed: onStopConfirmed ?? controller.stopMission,
           ),
-        ),
+        ],
       ),
     );
   }
@@ -201,14 +198,14 @@ class _SourceSwitchTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = ElmsPalette.of(context);
     return Container(
+      constraints: const BoxConstraints(minHeight: 48),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: HudColors.background.withValues(alpha: 0.88),
+        color: p.surfaceSubtle,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: value ? activeColor.withValues(alpha: 0.6) : HudColors.border,
-        ),
+        border: Border.all(color: value ? activeColor.withValues(alpha: 0.6) : p.border),
       ),
       child: Row(
         children: [
@@ -221,32 +218,26 @@ class _SourceSwitchTile extends StatelessWidget {
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: HudColors.textPrimary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: TextStyle(color: p.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w700),
                 ),
                 Text(
                   sublabel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: HudTextStyles.monoSm.copyWith(
-                    fontSize: 8.5,
-                    color: value ? activeColor : HudColors.textSecondary,
+                  style: TextStyle(
+                    fontSize: 9,
+                    fontWeight: FontWeight.w700,
+                    color: value ? activeColor : p.textSecondary,
                   ),
                 ),
               ],
             ),
           ),
-          Transform.scale(
-            scale: 0.80,
-            child: Switch.adaptive(
-              value: value,
-              activeTrackColor: activeColor,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              onChanged: onChanged,
-            ),
+          Switch.adaptive(
+            value: value,
+            activeTrackColor: activeColor,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onChanged: onChanged,
           ),
         ],
       ),

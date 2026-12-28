@@ -29,6 +29,10 @@ class DriverController extends ChangeNotifier {
   static const String _prefHistoryKey = 'elms_driver_alert_history';
   static const String _prefSoundKey = 'elms_driver_sound_enabled';
   static const String _prefHapticsKey = 'elms_driver_haptics_enabled';
+  static const String _prefLangKey = 'elms_driver_language';
+  static const String _prefLowLightKey = 'elms_driver_low_light';
+  static const String _prefReducedMotionKey = 'elms_driver_reduced_motion';
+  static const String _prefConsentKey = 'elms_driver_consent_accepted';
   static const String defaultHost = '10.0.2.2:8000';
 
   final DriverApiClient _api;
@@ -42,6 +46,7 @@ class DriverController extends ChangeNotifier {
   StreamSubscription<int?>? _wsLatencySub;
   StreamSubscription<String>? _fcmTokenSub;
   StreamSubscription<Map<String, dynamic>>? _fcmFgSub;
+  Timer? _expiryCheckTimer;
 
   String _backendHost = defaultHost;
   String get backendHost => _backendHost;
@@ -63,6 +68,16 @@ class DriverController extends ChangeNotifier {
 
   bool get soundEnabled => _audioHaptic.soundEnabled;
   bool get hapticsEnabled => _audioHaptic.hapticsEnabled;
+  String get languageCode => _audioHaptic.languageCode;
+
+  bool _lowLightTheme = false;
+  bool get lowLightTheme => _lowLightTheme;
+
+  bool _reducedMotion = false;
+  bool get reducedMotion => _reducedMotion;
+
+  bool _consentAccepted = true;
+  bool get consentAccepted => _consentAccepted;
 
   DriverGuidanceState _state = DriverGuidanceState.initial();
   DriverGuidanceState get state => _state;
@@ -79,6 +94,10 @@ class DriverController extends ChangeNotifier {
     final savedVehicleId = prefs.getString(_prefVehicleIdKey) ?? 'V102';
     _audioHaptic.soundEnabled = prefs.getBool(_prefSoundKey) ?? true;
     _audioHaptic.hapticsEnabled = prefs.getBool(_prefHapticsKey) ?? true;
+    _audioHaptic.languageCode = prefs.getString(_prefLangKey) ?? 'en';
+    _lowLightTheme = prefs.getBool(_prefLowLightKey) ?? false;
+    _reducedMotion = prefs.getBool(_prefReducedMotionKey) ?? false;
+    _consentAccepted = prefs.getBool(_prefConsentKey) ?? true;
 
     final rawHistory = prefs.getString(_prefHistoryKey);
     if (rawHistory != null && rawHistory.isNotEmpty) {
@@ -110,20 +129,56 @@ class DriverController extends ChangeNotifier {
         _lastSpokenAction = action;
         _lastAlertIdSpoken = alertId;
         _audioHaptic.triggerForAction(action);
+        if (alertId != null && alertId.isNotEmpty) {
+          _api.confirmAlertReceipt(
+            host: _backendHost,
+            vehicleId: _state.vehicleId,
+            alertId: alertId,
+            status: 'DEVICE_RECEIPT_CONFIRMED',
+            channel: 'fcm',
+          );
+        }
       }
     });
 
     _wsStatusSub = _ws.statusStream.listen((status) {
       _wsStatus = status;
+      if (status == DriverWsStatus.connected) {
+        _state = _state.copyWith(lastSyncAt: DateTime.now());
+      }
       notifyListeners();
     });
     _wsLatencySub = _ws.latencyStream.listen((ms) {
       _wsLatencyMs = ms;
+      if (ms != null) {
+        _state = _state.copyWith(lastSyncAt: DateTime.now());
+      }
       notifyListeners();
     });
     _wsEventsSub = _ws.events.listen(_handleWsEvent);
 
-    _ws.connect(_backendHost, vehicleId: _state.vehicleId);
+    _expiryCheckTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (_state.isActionable && _state.isExpired) {
+        _lastSpokenAction = 'NO_ALERT';
+        _state = _state.copyWith(
+          assignedAction: 'NO_ALERT',
+          alertSeverity: 'EXPIRED',
+          safetyStatus: 'EXPIRED',
+          obstructionScore: 0.0,
+          distanceM: 0.0,
+          etaSeconds: 0.0,
+          reason: 'Advisory expired awaiting fresh telemetry.',
+          clearEmergency: true,
+        );
+        notifyListeners();
+      }
+    });
+
+    final token = await _api.createAuthSession(
+      host: _backendHost,
+      vehicleId: _state.vehicleId,
+    );
+    _ws.connect(_backendHost, vehicleId: _state.vehicleId, authToken: token);
     notifyListeners();
   }
 
@@ -162,22 +217,90 @@ class DriverController extends ChangeNotifier {
     _backendHost = normalized;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefHostKey, normalized);
-    _ws.connect(_backendHost, vehicleId: _state.vehicleId);
+    final token = await _api.createAuthSession(
+      host: _backendHost,
+      vehicleId: _state.vehicleId,
+    );
+    _ws.connect(_backendHost, vehicleId: _state.vehicleId, authToken: token);
     notifyListeners();
   }
 
-  Future<void> setAudioHapticSettings({required bool sound, required bool haptics}) async {
+  Future<void> setAudioHapticSettings({
+    required bool sound,
+    required bool haptics,
+    String? lang,
+  }) async {
     _audioHaptic.soundEnabled = sound;
     _audioHaptic.hapticsEnabled = haptics;
+    if (lang != null) {
+      _audioHaptic.languageCode = lang;
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefSoundKey, sound);
     await prefs.setBool(_prefHapticsKey, haptics);
+    if (lang != null) {
+      await prefs.setString(_prefLangKey, lang);
+    }
     notifyListeners();
+  }
+
+  Future<void> setAppearanceSettings({
+    bool? lowLight,
+    bool? reducedMotion,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (lowLight != null) {
+      _lowLightTheme = lowLight;
+      await prefs.setBool(_prefLowLightKey, lowLight);
+    }
+    if (reducedMotion != null) {
+      _reducedMotion = reducedMotion;
+      await prefs.setBool(_prefReducedMotionKey, reducedMotion);
+    }
+    notifyListeners();
+  }
+
+  Future<void> previewVoiceAndHaptics() async {
+    await _audioHaptic.previewAlertSample();
   }
 
   void clearError() {
     _errorMessage = null;
     notifyListeners();
+  }
+
+  Future<void> acceptConsent(bool accepted) async {
+    _consentAccepted = accepted;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefConsentKey, accepted);
+    notifyListeners();
+  }
+
+  Future<void> withdrawConsentAndReset() async {
+    _busy = true;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      await _location.stopTracking();
+      _liveGpsEnabled = false;
+      await _api.updateConsent(
+        host: _backendHost,
+        vehicleId: _state.vehicleId,
+        locationSharing: false,
+        withdrawCompletely: true,
+      );
+      _consentAccepted = false;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefConsentKey, false);
+      _state = DriverGuidanceState.initial().copyWith(vehicleId: _state.vehicleId);
+      _history = const [];
+      await _persistHistory();
+    } catch (e) {
+      _errorMessage = 'Consent withdrawal error: $e';
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
   }
 
   Future<void> connectVehicle(String rawVehicleId) async {
@@ -193,8 +316,12 @@ class DriverController extends ChangeNotifier {
     notifyListeners();
 
     try {
+      _consentAccepted = true;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefVehicleIdKey, vid);
+      await prefs.setBool(_prefConsentKey, true);
+
+      final token = await _api.createAuthSession(host: _backendHost, vehicleId: vid);
 
       var lat = _state.driverLocation.latitude;
       var lon = _state.driverLocation.longitude;
@@ -241,9 +368,10 @@ class DriverController extends ChangeNotifier {
         driverLocation: LatLng(lat, lon),
         heading: heading,
         speedKmh: speed,
+        lastSyncAt: DateTime.now(),
       );
 
-      _ws.connect(_backendHost, vehicleId: vid);
+      _ws.connect(_backendHost, vehicleId: vid, authToken: token);
       await syncAlertHistory();
     } catch (e) {
       _errorMessage = 'Registration failed: $e';
@@ -261,11 +389,12 @@ class DriverController extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map(DriverAlertEntry.fromJson)
           .toList();
+      _state = _state.copyWith(lastSyncAt: DateTime.now());
       if (synced.isNotEmpty) {
         _history = synced;
         await _persistHistory();
-        notifyListeners();
       }
+      notifyListeners();
     } catch (_) {}
   }
 
@@ -282,7 +411,7 @@ class DriverController extends ChangeNotifier {
             heading: sample.heading,
           );
           notifyListeners();
-          if (_state.registered) {
+          if (_state.registered && _state.locationSharing) {
             try {
               await _api.updateVehicleLocation(
                 host: _backendHost,
@@ -293,6 +422,7 @@ class DriverController extends ChangeNotifier {
                 speedKmh: sample.speedKmh,
                 locationSharing: _state.locationSharing,
               );
+              _state = _state.copyWith(lastSyncAt: DateTime.now());
             } catch (e) {
               _errorMessage = 'Location sync failed: $e';
               notifyListeners();
@@ -315,18 +445,20 @@ class DriverController extends ChangeNotifier {
   Future<void> toggleShareLocation(bool share) async {
     _state = _state.copyWith(locationSharing: share);
     _errorMessage = null;
+    if (!share) {
+      await _location.stopTracking();
+      _liveGpsEnabled = false;
+    }
     notifyListeners();
 
     try {
-      await _api.updateVehicleLocation(
+      await _api.updateConsent(
         host: _backendHost,
         vehicleId: _state.vehicleId,
-        latitude: _state.driverLocation.latitude,
-        longitude: _state.driverLocation.longitude,
-        heading: _state.heading,
-        speedKmh: _state.speedKmh,
         locationSharing: share,
+        withdrawCompletely: false,
       );
+      _state = _state.copyWith(lastSyncAt: DateTime.now());
     } catch (e) {
       _errorMessage = 'Failed to update location sharing preference: $e';
       notifyListeners();
@@ -373,11 +505,36 @@ class DriverController extends ChangeNotifier {
     final event = msg['event'] as String? ?? '';
     final payload = msg['payload'] as Map<String, dynamic>? ?? {};
 
+    if (event == 'SNAPSHOT_SYNC') {
+      final action = payload['current_action'] as String? ?? 'NO_ALERT';
+      final severity = payload['current_severity'] as String? ?? 'NOMINAL';
+      final activeAlert = payload['active_alert'] as Map<String, dynamic>?;
+      _state = _state.copyWith(
+        assignedAction: action,
+        alertSeverity: severity,
+        activeEmergencyId: msg['emergency_id'] as String?,
+        activeAlertId: activeAlert?['alert_id'] as String?,
+        distanceM: (activeAlert?['distance_m'] as num?)?.toDouble() ?? _state.distanceM,
+        etaSeconds: (activeAlert?['eta_seconds'] as num?)?.toDouble() ?? _state.etaSeconds,
+        obstructionScore: (activeAlert?['obstruction_score'] as num?)?.toDouble() ?? _state.obstructionScore,
+        lastSyncAt: DateTime.now(),
+      );
+      notifyListeners();
+      return;
+    }
+
     if (event == 'TARGETED_ALERT' || event == 'DRIVER_TELEMETRY_UPDATE') {
       final action = payload['action'] as String? ?? 'NO_ALERT';
       final actionChanged = payload['action_changed'] == true;
       final alertId = payload['alert_id'] as String?;
       final emergencyId = msg['emergency_id'] as String? ?? 'AMB001';
+      final emgType = payload['emergency_type'] as String?;
+      final severity = payload['alert_severity'] as String? ?? 'WARNING';
+      final advisoryMessage = payload['advisory_message'] as String? ?? '';
+      final expiresRaw = payload['expires_at'] as String?;
+      final expiresAt = expiresRaw != null ? DateTime.tryParse(expiresRaw)?.toUtc() : null;
+      final why = (payload['why_advisory'] as Map<String, dynamic>?) ?? const {};
+
       final emgLocMap = payload['emergency_location'] as Map<String, dynamic>?;
       final emgLatLng = emgLocMap != null
           ? LatLng(
@@ -413,11 +570,17 @@ class DriverController extends ChangeNotifier {
 
       _state = _state.copyWith(
         activeEmergencyId: emergencyId,
+        activeEmergencyType: emgType,
         activeAlertId: alertId ?? _state.activeAlertId,
         driverLocation: updatedDriverLatLng,
         speedKmh: updatedSpeedKmh,
         heading: updatedHeading,
         assignedAction: action,
+        alertSeverity: severity,
+        advisoryMessage: advisoryMessage,
+        expiresAt: expiresAt,
+        lastSyncAt: DateTime.now(),
+        whyAdvisory: why,
         safetyStatus: payload['safety_status'] as String? ?? 'CLEAR',
         obstructionScore: (payload['obstruction_score'] as num?)?.toDouble() ?? 0.0,
         distanceM: (payload['distance_m'] as num?)?.toDouble() ?? 0.0,
@@ -440,16 +603,28 @@ class DriverController extends ChangeNotifier {
         _lastAlertIdSpoken = alertId;
         _audioHaptic.triggerForAction(action);
         _push.notify(title: 'ELMS Alert ($emergencyId)', body: action);
+        if (alertId != null) {
+          _api.confirmAlertReceipt(
+            host: _backendHost,
+            vehicleId: _state.vehicleId,
+            alertId: alertId,
+            emergencyId: emergencyId,
+            status: 'DISPLAYED',
+            channel: 'ws',
+          );
+        }
 
         final newEntry = DriverAlertEntry(
           alertId: alertId ?? 'WS-${DateTime.now().millisecondsSinceEpoch}',
           emergencyId: emergencyId,
           action: action,
+          alertSeverity: severity,
           distanceM: _state.distanceM,
           etaSeconds: _state.etaSeconds,
           obstructionScore: _state.obstructionScore,
           safetyStatus: _state.safetyStatus,
           reason: _state.reason,
+          whyAdvisory: why,
           timestamp: msg['timestamp'] as String? ?? DateTime.now().toUtc().toIso8601String(),
         );
         _history = [newEntry, ..._history].take(50).toList();
@@ -457,18 +632,27 @@ class DriverController extends ChangeNotifier {
       }
 
       notifyListeners();
-    } else if (event == 'MISSION_STOPPED' || event == 'SIMULATION_STOPPED') {
-      _lastSpokenAction = 'NO_ALERT';
-      _state = _state.copyWith(
-        assignedAction: 'NO_ALERT',
-        safetyStatus: 'CLEAR',
-        obstructionScore: 0.0,
-        distanceM: 0.0,
-        etaSeconds: 0.0,
-        reason: 'Emergency mission cleared.',
-        clearEmergency: true,
-      );
-      notifyListeners();
+    } else if (event == 'CORRIDOR_CLEARED' ||
+        event == 'MISSION_STOPPED' ||
+        event == 'SIMULATION_STOPPED') {
+      final stoppedId = msg['emergency_id'] as String?;
+      if (stoppedId == null ||
+          _state.activeEmergencyId == null ||
+          stoppedId == _state.activeEmergencyId) {
+        _lastSpokenAction = 'NO_ALERT';
+        _state = _state.copyWith(
+          assignedAction: 'NO_ALERT',
+          alertSeverity: 'CLEARED',
+          safetyStatus: 'CLEARED',
+          obstructionScore: 0.0,
+          distanceM: 0.0,
+          etaSeconds: 0.0,
+          lastSyncAt: DateTime.now(),
+          reason: 'Emergency advisory ended.',
+          clearEmergency: true,
+        );
+        notifyListeners();
+      }
     }
   }
 
@@ -481,6 +665,7 @@ class DriverController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _expiryCheckTimer?.cancel();
     _wsEventsSub?.cancel();
     _wsStatusSub?.cancel();
     _wsLatencySub?.cancel();

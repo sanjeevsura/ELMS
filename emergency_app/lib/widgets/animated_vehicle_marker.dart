@@ -17,13 +17,14 @@ class AnimatedVehicleMarker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = ElmsPalette.of(context);
     final Color color;
     if (vehicle.isObstructing) {
-      color = HudColors.crimson;
+      color = p.red;
     } else if (vehicle.isStayInLane) {
-      color = HudColors.amber;
+      color = p.amber;
     } else {
-      color = HudColors.slate;
+      color = p.textSecondary;
     }
 
     final scorePct = vehicle.obstructionScore.round();
@@ -34,40 +35,31 @@ class AnimatedVehicleMarker extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
+          Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
             decoration: BoxDecoration(
-              color: selected
-                  ? color.withValues(alpha: 0.25)
-                  : HudColors.background.withValues(alpha: 0.92),
+              color: selected ? color : p.surface,
               borderRadius: BorderRadius.circular(7),
-              border: Border.all(
-                color: selected ? Colors.white : color.withValues(alpha: 0.85),
-                width: selected ? 1.5 : 1.1,
-              ),
+              border: Border.all(color: color, width: selected ? 1.6 : 1.1),
             ),
             child: Text(
               '${vehicle.vehicleId} · $scorePct%',
-              style: HudTextStyles.monoSm.copyWith(
-                color: selected ? HudColors.textPrimary : color,
+              style: TextStyle(
+                color: selected ? Colors.white : p.textPrimary,
                 fontSize: 9.5,
                 fontWeight: FontWeight.w800,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ),
           const SizedBox(height: 2),
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
+          Container(
             width: selected ? 28 : 24,
             height: selected ? 28 : 24,
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.24),
+              color: p.surface,
               shape: BoxShape.circle,
-              border: Border.all(
-                color: selected ? Colors.white : color,
-                width: selected ? 2.2 : 1.8,
-              ),
+              border: Border.all(color: color, width: selected ? 2.4 : 1.8),
             ),
             child: Icon(
               Icons.directions_car_filled_rounded,

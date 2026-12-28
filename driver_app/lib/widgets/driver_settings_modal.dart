@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/driver_api_client.dart';
 import '../services/driver_controller.dart';
 import '../theme/driver_hud_theme.dart';
+import 'elms_components.dart';
 
 class DriverSettingsModal extends StatefulWidget {
   const DriverSettingsModal({super.key, required this.controller});
@@ -17,6 +18,9 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
   late final TextEditingController _hostController;
   late bool _sound;
   late bool _haptics;
+  late String _lang;
+  late bool _lowLight;
+  late bool _reducedMotion;
   bool _testing = false;
   DriverHealthResult? _testResult;
   String? _validationError;
@@ -27,6 +31,9 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
     _hostController = TextEditingController(text: widget.controller.backendHost);
     _sound = widget.controller.soundEnabled;
     _haptics = widget.controller.hapticsEnabled;
+    _lang = widget.controller.languageCode;
+    _lowLight = widget.controller.lowLightTheme;
+    _reducedMotion = widget.controller.reducedMotion;
   }
 
   @override
@@ -50,7 +57,15 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
 
   Future<void> _save() async {
     try {
-      await widget.controller.setAudioHapticSettings(sound: _sound, haptics: _haptics);
+      await widget.controller.setAudioHapticSettings(
+        sound: _sound,
+        haptics: _haptics,
+        lang: _lang,
+      );
+      await widget.controller.setAppearanceSettings(
+        lowLight: _lowLight,
+        reducedMotion: _reducedMotion,
+      );
       await widget.controller.updateBackendHost(_hostController.text);
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
@@ -60,43 +75,43 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
 
   @override
   Widget build(BuildContext context) {
+    final p = DriverPalette.of(context);
     return Dialog(
-      backgroundColor: DriverHudColors.surface,
+      backgroundColor: p.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: DriverHudColors.border),
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: p.border),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(18),
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'CO-PILOT SETTINGS',
+              Text(
+                'ELMS DRIVE SETTINGS',
                 style: TextStyle(
-                  color: DriverHudColors.textPrimary,
+                  color: p.textPrimary,
                   fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.0,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.7,
                 ),
               ),
-              const SizedBox(height: 6),
-              const Text(
-                'Configure backend host (10.0.2.2:8000 for emulator or LAN IP for physical phone) and driver alert channels.',
-                style: TextStyle(color: DriverHudColors.textSecondary, fontSize: 12),
+              const SizedBox(height: 4),
+              Text(
+                'Parked controls: backend host, localized voice/haptic alerts, appearance, and privacy withdrawal.',
+                style: TextStyle(color: p.textSecondary, fontSize: 12),
               ),
               const SizedBox(height: 14),
               TextField(
                 controller: _hostController,
-                style: const TextStyle(color: DriverHudColors.textPrimary, fontSize: 14),
+                style: TextStyle(color: p.textPrimary, fontSize: 14, fontWeight: FontWeight.w700),
                 decoration: InputDecoration(
                   labelText: 'Backend Host : Port',
-                  labelStyle: const TextStyle(color: DriverHudColors.textSecondary),
                   errorText: _validationError,
                   filled: true,
-                  fillColor: DriverHudColors.background,
+                  fillColor: p.background,
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                 ),
               ),
@@ -114,42 +129,91 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
+              Text(
+                'Advisory Language (Reviewed Phrases)',
+                style: TextStyle(color: p.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final entry in ElmsLocalizedPhrases.languageNames.entries)
+                    ChoiceChip(
+                      label: Text(entry.value, style: const TextStyle(fontSize: 11.5)),
+                      selected: _lang == entry.key,
+                      onSelected: (_) => setState(() => _lang = entry.key),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Voice Alerts (TTS)', style: TextStyle(fontSize: 13)),
+                title: Text('Voice Alerts (TTS)', style: TextStyle(color: p.textPrimary, fontSize: 13)),
                 value: _sound,
-                activeTrackColor: DriverHudColors.emerald,
+                activeTrackColor: p.emerald,
                 onChanged: (v) => setState(() => _sound = v),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Haptic Vibration Alerts', style: TextStyle(fontSize: 13)),
+                title: Text('Haptic Vibration Alerts', style: TextStyle(color: p.textPrimary, fontSize: 13)),
                 value: _haptics,
-                activeTrackColor: DriverHudColors.emerald,
+                activeTrackColor: p.emerald,
                 onChanged: (v) => setState(() => _haptics = v),
               ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('Low-Light Sage Theme', style: TextStyle(color: p.textPrimary, fontSize: 13)),
+                value: _lowLight,
+                activeTrackColor: p.teal,
+                onChanged: (v) => setState(() => _lowLight = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('Reduced Motion', style: TextStyle(color: p.textPrimary, fontSize: 13)),
+                value: _reducedMotion,
+                activeTrackColor: p.teal,
+                onChanged: (v) => setState(() => _reducedMotion = v),
+              ),
+              const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                height: 44,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(foregroundColor: p.teal, side: BorderSide(color: p.teal)),
+                  onPressed: () async {
+                    await widget.controller.setAudioHapticSettings(sound: _sound, haptics: _haptics, lang: _lang);
+                    await widget.controller.previewVoiceAndHaptics();
+                  },
+                  icon: const Icon(Icons.volume_up_rounded, size: 18),
+                  label: const Text('TEST VOICE & VIBRATION', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                height: 44,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(foregroundColor: p.red, side: BorderSide(color: p.red)),
+                  onPressed: () async {
+                    await widget.controller.withdrawConsentAndReset();
+                    if (context.mounted) Navigator.of(context).pop();
+                  },
+                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                  label: const Text('WITHDRAW CONSENT & PURGE DATA', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                ),
+              ),
               if (_testResult != null) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: (_testResult!.reachable && _testResult!.dbConnected
-                            ? DriverHudColors.emerald
-                            : DriverHudColors.crimson)
-                        .withValues(alpha: 0.14),
+                        ? p.softMint
+                        : p.redContainer),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: (_testResult!.reachable && _testResult!.dbConnected
-                              ? DriverHudColors.emerald
-                              : DriverHudColors.crimson)
-                          .withValues(alpha: 0.5),
-                    ),
                   ),
-                  child: Text(
-                    _testResult!.message,
-                    style: const TextStyle(color: DriverHudColors.textPrimary, fontSize: 12),
-                  ),
+                  child: Text(_testResult!.message, style: TextStyle(color: p.textPrimary, fontSize: 12)),
                 ),
               ],
               const SizedBox(height: 14),
@@ -157,19 +221,17 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   TextButton(
+                    style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
                     onPressed: _testing ? null : _test,
                     child: _testing
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Text('TEST'),
                   ),
                   const SizedBox(width: 8),
                   ElevatedButton(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: DriverHudColors.indigo,
+                      minimumSize: const Size(84, 48),
+                      backgroundColor: p.teal,
                       foregroundColor: Colors.white,
                     ),
                     onPressed: _save,

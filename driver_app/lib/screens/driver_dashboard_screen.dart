@@ -3,11 +3,13 @@ import 'package:flutter_map/flutter_map.dart';
 
 import '../models/driver_models.dart';
 import '../services/driver_controller.dart';
+import '../services/driver_ws_service.dart';
 import '../theme/driver_hud_theme.dart';
 import '../widgets/action_banner.dart';
 import '../widgets/alert_history_sheet.dart';
 import '../widgets/driver_connection_badge.dart';
 import '../widgets/driver_settings_modal.dart';
+import '../widgets/elms_components.dart';
 import '../widgets/obstruction_gauge.dart';
 
 class DriverDashboardScreen extends StatefulWidget {
@@ -23,10 +25,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
   final MapController _mapController = MapController();
   late final TextEditingController _vehicleIdController;
 
-  static const ColorFilter _darkMapFilter = ColorFilter.matrix(<double>[
-    -0.85, 0, 0, 0, 235,
-    0, -0.85, 0, 0, 235,
-    0, 0, -0.75, 0, 240,
+  static const ColorFilter _lowLightMapFilter = ColorFilter.matrix(<double>[
+    -0.78, 0, 0, 0, 215,
+    0, -0.74, 0, 0, 218,
+    0, 0, -0.80, 0, 210,
     0, 0, 0, 1, 0,
   ]);
 
@@ -64,18 +66,22 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     return AnimatedBuilder(
       animation: widget.controller,
       builder: (context, _) {
+        final p = DriverPalette.of(context);
         final ctrl = widget.controller;
         final state = ctrl.state;
+        final driveMode = state.isDriveMode;
+        final dataFresh = ctrl.wsStatus == DriverWsStatus.connected && state.isDataFresh;
 
         return Scaffold(
-          backgroundColor: DriverHudColors.background,
+          backgroundColor: p.background,
           body: SafeArea(
             child: Column(
               children: [
-                _buildHeader(context, ctrl, state),
-                if (ctrl.errorMessage != null) _buildErrorBar(ctrl),
+                _buildHeader(context, p, ctrl, state, dataFresh),
+                if (!ctrl.consentAccepted) _buildConsentCard(p, ctrl),
+                if (ctrl.errorMessage != null) _buildErrorBar(p, ctrl),
                 Expanded(
-                  child: _buildMap(state),
+                  child: _buildMap(p, state),
                 ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
@@ -83,9 +89,13 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                     state: state,
                     busy: ctrl.busy,
                     onAcknowledge: ctrl.acknowledgeCurrentAlert,
+                    languageCode: ctrl.languageCode,
+                    wsStatus: ctrl.wsStatus,
+                    reducedMotion: ctrl.reducedMotion,
                   ),
                 ),
-                _buildBottomDeck(context, ctrl, state),
+                // Movement-aware Drive Mode hides complex controls/charts while moving
+                if (!driveMode) _buildBottomDeck(context, p, ctrl, state),
               ],
             ),
           ),
@@ -96,67 +106,84 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
 
   Widget _buildHeader(
     BuildContext context,
+    DriverPalette p,
     DriverController ctrl,
     DriverGuidanceState state,
+    bool dataFresh,
   ) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: const BoxDecoration(
-        color: DriverHudColors.surface,
-        border: Border(bottom: BorderSide(color: DriverHudColors.border)),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: p.surface,
+        border: Border(bottom: BorderSide(color: p.border)),
       ),
       child: Row(
         children: [
           Container(
-            padding: const EdgeInsets.all(6),
+            width: 34,
+            height: 34,
             decoration: BoxDecoration(
-              color: DriverHudColors.indigo.withValues(alpha: 0.16),
+              color: p.softMint,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: DriverHudColors.indigo.withValues(alpha: 0.5)),
+              border: Border.all(color: p.teal.withValues(alpha: 0.45)),
             ),
-            child: const Icon(Icons.directions_car, color: DriverHudColors.indigo, size: 17),
+            child: Icon(Icons.directions_car_rounded, color: p.teal, size: 18),
           ),
           const SizedBox(width: 8),
-          const Expanded(
-            child: Text(
-              'Driver Co-Pilot',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: DriverHudColors.textPrimary,
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
-              ),
+          Expanded(
+            flex: 3,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'ELMS Drive',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: p.textPrimary,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                DriverFreshnessBadge(
+                  isFresh: dataFresh,
+                  ageLabel: state.lastSyncAt == null
+                      ? 'NO SYNC'
+                      : (dataFresh ? 'FRESH' : 'STALE'),
+                ),
+              ],
             ),
           ),
+          const SizedBox(width: 4),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
             decoration: BoxDecoration(
-              color: DriverHudColors.background,
+              color: p.surfaceSubtle,
               borderRadius: BorderRadius.circular(6),
-              border: Border.all(
-                color: state.registered ? DriverHudColors.emerald : DriverHudColors.border,
-              ),
+              border: Border.all(color: state.registered ? p.emerald : p.border),
             ),
             child: Text(
               state.vehicleId,
-              style: const TextStyle(
-                color: DriverHudColors.textPrimary,
-                fontSize: 11,
+              style: TextStyle(
+                color: p.textPrimary,
+                fontSize: 10.5,
                 fontWeight: FontWeight.w800,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           Flexible(
+            flex: 2,
             child: DriverConnectionBadge(status: ctrl.wsStatus, latencyMs: ctrl.wsLatencyMs),
           ),
           IconButton(
             tooltip: 'Settings',
-            visualDensity: VisualDensity.compact,
-            padding: const EdgeInsets.all(6),
-            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-            icon: const Icon(Icons.settings_outlined, color: DriverHudColors.textSecondary, size: 19),
+            constraints: const BoxConstraints(minWidth: 38, minHeight: 48),
+            padding: EdgeInsets.zero,
+            icon: Icon(Icons.settings_outlined, color: p.textPrimary, size: 20),
             onPressed: () {
               showDialog<void>(
                 context: context,
@@ -169,33 +196,60 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
     );
   }
 
-  Widget _buildErrorBar(DriverController ctrl) {
+  Widget _buildConsentCard(DriverPalette p, DriverController ctrl) {
     return Container(
       width: double.infinity,
-      color: DriverHudColors.crimson.withValues(alpha: 0.18),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      color: p.amberContainer,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Row(
         children: [
-          const Icon(Icons.warning_amber_rounded, color: DriverHudColors.crimson, size: 16),
+          Icon(Icons.privacy_tip_outlined, color: p.amber, size: 18),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              ctrl.errorMessage!,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: DriverHudColors.textPrimary, fontSize: 11),
+              'Anonymous participation: shares only vehicle ID & GPS when enabled. No phone or email required.',
+              style: TextStyle(color: p.textPrimary, fontSize: 11.5),
             ),
           ),
-          InkWell(
-            onTap: ctrl.clearError,
-            child: const Icon(Icons.close, size: 16, color: DriverHudColors.textSecondary),
+          TextButton(
+            style: TextButton.styleFrom(minimumSize: const Size(56, 40)),
+            onPressed: () => ctrl.acceptConsent(true),
+            child: const Text('ACCEPT', style: TextStyle(fontWeight: FontWeight.w800)),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildMap(DriverGuidanceState state) {
+  Widget _buildErrorBar(DriverPalette p, DriverController ctrl) {
+    return Container(
+      width: double.infinity,
+      color: p.redContainer,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Row(
+        children: [
+          Icon(Icons.warning_amber_rounded, color: p.red, size: 16),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              ctrl.errorMessage!,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: p.textPrimary, fontSize: 11.5),
+            ),
+          ),
+          IconButton(
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            padding: EdgeInsets.zero,
+            onPressed: ctrl.clearError,
+            icon: Icon(Icons.close, size: 16, color: p.textSecondary),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMap(DriverPalette p, DriverGuidanceState state) {
     return FlutterMap(
       mapController: _mapController,
       options: MapOptions(
@@ -206,18 +260,17 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         TileLayer(
           urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
           userAgentPackageName: 'com.elms.driver',
-          tileBuilder: (context, tileWidget, tile) => ColorFiltered(
-            colorFilter: _darkMapFilter,
-            child: tileWidget,
-          ),
+          tileBuilder: (context, tileWidget, tile) => p.isDark
+              ? ColorFiltered(colorFilter: _lowLightMapFilter, child: tileWidget)
+              : tileWidget,
         ),
         if (state.corridorPolygon.length >= 3)
           PolygonLayer(
             polygons: [
               Polygon(
                 points: state.corridorPolygon,
-                color: DriverHudColors.crimson.withValues(alpha: 0.24),
-                borderColor: DriverHudColors.crimson.withValues(alpha: 0.85),
+                color: p.red.withValues(alpha: 0.22),
+                borderColor: p.red.withValues(alpha: 0.85),
                 borderStrokeWidth: 2.0,
               ),
             ],
@@ -227,7 +280,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             polylines: [
               Polyline(
                 points: [state.emergencyLocation!, ...state.predictedPath],
-                color: DriverHudColors.amber.withValues(alpha: 0.85),
+                color: p.amber.withValues(alpha: 0.9),
                 strokeWidth: 2.5,
               ),
             ],
@@ -241,7 +294,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                 height: 34,
                 child: Container(
                   decoration: BoxDecoration(
-                    color: DriverHudColors.crimson,
+                    color: p.red,
                     shape: BoxShape.circle,
                     border: Border.all(color: Colors.white, width: 2),
                   ),
@@ -254,7 +307,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               height: 32,
               child: Container(
                 decoration: BoxDecoration(
-                  color: DriverHudColors.indigo,
+                  color: p.teal,
                   shape: BoxShape.circle,
                   border: Border.all(color: Colors.white, width: 2),
                 ),
@@ -275,38 +328,40 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
 
   Widget _buildBottomDeck(
     BuildContext context,
+    DriverPalette p,
     DriverController ctrl,
     DriverGuidanceState state,
   ) {
     final actionColor = switch (state.assignedAction) {
-      'NO_ALERT' => DriverHudColors.emerald,
-      'STAY_IN_LANE' => DriverHudColors.amber,
-      _ => DriverHudColors.crimson,
+      'NO_ALERT' => p.emerald,
+      'STAY_IN_LANE' => p.amber,
+      _ => p.red,
     };
 
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-      decoration: const BoxDecoration(
-        color: DriverHudColors.surface,
-        border: Border(top: BorderSide(color: DriverHudColors.border)),
+      decoration: BoxDecoration(
+        color: p.surface,
+        border: Border(top: BorderSide(color: p.border)),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 3 Live Telemetry Metric Cards
           Row(
             children: [
               Expanded(
                 child: _MetricCard(
+                  p: p,
                   title: 'SPEED',
                   child: Text(
                     '${state.speedKmh.toStringAsFixed(0)} km/h',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: DriverHudColors.textPrimary,
+                    style: TextStyle(
+                      color: p.textPrimary,
                       fontSize: 16,
                       fontWeight: FontWeight.w800,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ),
@@ -314,6 +369,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: _MetricCard(
+                  p: p,
                   title: 'OBSTRUCTION',
                   child: ObstructionGauge(
                     score: state.obstructionScore,
@@ -324,13 +380,14 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: _MetricCard(
-                  title: 'TARGET ACTION',
+                  p: p,
+                  title: 'SERVER ACTION',
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                     decoration: BoxDecoration(
-                      color: actionColor.withValues(alpha: 0.16),
+                      color: actionColor.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: actionColor.withValues(alpha: 0.6)),
+                      border: Border.all(color: actionColor.withValues(alpha: 0.5)),
                     ),
                     child: Text(
                       state.assignedAction.replaceAll('_', ' '),
@@ -339,7 +396,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: actionColor,
-                        fontSize: 9,
+                        fontSize: 9.5,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
@@ -349,28 +406,28 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             ],
           ),
           const SizedBox(height: 8),
-          // Vehicle ID + Connect + History button
           Row(
             children: [
               Expanded(
                 child: SizedBox(
-                  height: 38,
+                  height: 48,
                   child: TextField(
                     controller: _vehicleIdController,
                     textCapitalization: TextCapitalization.characters,
-                    style: const TextStyle(
-                      color: DriverHudColors.textPrimary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
+                    style: TextStyle(
+                      color: p.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                     decoration: InputDecoration(
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                       hintText: 'Vehicle ID (V102)',
                       filled: true,
-                      fillColor: DriverHudColors.background,
+                      fillColor: p.background,
                       border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: const BorderSide(color: DriverHudColors.border),
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: p.border),
                       ),
                     ),
                   ),
@@ -378,49 +435,53 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               ),
               const SizedBox(width: 6),
               SizedBox(
-                height: 38,
+                height: 48,
                 child: ElevatedButton(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: DriverHudColors.indigo,
+                    backgroundColor: p.teal,
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                   onPressed: ctrl.busy
                       ? null
                       : () => ctrl.connectVehicle(_vehicleIdController.text),
                   child: const Text(
                     'CONNECT',
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
                   ),
                 ),
               ),
               const SizedBox(width: 6),
               SizedBox(
-                height: 38,
+                height: 48,
                 child: OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: DriverHudColors.textPrimary,
-                    side: const BorderSide(color: DriverHudColors.border),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    foregroundColor: p.textPrimary,
+                    side: BorderSide(color: p.border),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                   onPressed: () => AlertHistorySheet.show(context, ctrl.history),
-                  icon: const Icon(Icons.history, size: 15),
+                  icon: const Icon(Icons.history, size: 17),
                   label: Text(
                     '${ctrl.history.length}',
-                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
                   ),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 8),
-          // Live GPS + Share Location switches
           Row(
             children: [
               Expanded(
                 child: _DriverSwitchTile(
+                  p: p,
                   label: 'Live GPS',
                   value: ctrl.liveGpsEnabled,
                   onChanged: ctrl.toggleLiveGps,
@@ -429,6 +490,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: _DriverSwitchTile(
+                  p: p,
                   label: 'Share Location',
                   value: state.locationSharing,
                   onChanged: ctrl.toggleShareLocation,
@@ -443,20 +505,21 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
 }
 
 class _MetricCard extends StatelessWidget {
-  const _MetricCard({required this.title, required this.child});
+  const _MetricCard({required this.p, required this.title, required this.child});
 
+  final DriverPalette p;
   final String title;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 88,
+      height: 84,
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
       decoration: BoxDecoration(
-        color: DriverHudColors.background,
+        color: p.surfaceSubtle,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: DriverHudColors.border),
+        border: Border.all(color: p.border),
       ),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -465,11 +528,11 @@ class _MetricCard extends StatelessWidget {
             title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: DriverHudColors.textSecondary,
-              fontSize: 9,
+            style: TextStyle(
+              color: p.textSecondary,
+              fontSize: 9.5,
               fontWeight: FontWeight.w700,
-              letterSpacing: 0.7,
+              letterSpacing: 0.6,
             ),
           ),
           Expanded(child: Center(child: child)),
@@ -481,11 +544,13 @@ class _MetricCard extends StatelessWidget {
 
 class _DriverSwitchTile extends StatelessWidget {
   const _DriverSwitchTile({
+    required this.p,
     required this.label,
     required this.value,
     required this.onChanged,
   });
 
+  final DriverPalette p;
   final String label;
   final bool value;
   final ValueChanged<bool> onChanged;
@@ -493,14 +558,13 @@ class _DriverSwitchTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
+      constraints: const BoxConstraints(minHeight: 48),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
-        color: DriverHudColors.background,
-        borderRadius: BorderRadius.circular(8),
+        color: p.surfaceSubtle,
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: value
-              ? DriverHudColors.emerald.withValues(alpha: 0.55)
-              : DriverHudColors.amber.withValues(alpha: 0.55),
+          color: value ? p.emerald.withValues(alpha: 0.55) : p.amber.withValues(alpha: 0.55),
         ),
       ),
       child: Row(
@@ -511,21 +575,18 @@ class _DriverSwitchTile extends StatelessWidget {
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: DriverHudColors.textPrimary,
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
+              style: TextStyle(
+                color: p.textPrimary,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
               ),
             ),
           ),
-          Transform.scale(
-            scale: 0.82,
-            child: Switch.adaptive(
-              value: value,
-              activeTrackColor: DriverHudColors.emerald,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              onChanged: onChanged,
-            ),
+          Switch.adaptive(
+            value: value,
+            activeTrackColor: p.emerald,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onChanged: onChanged,
           ),
         ],
       ),

@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
 from app.database import db_manager
@@ -92,6 +93,15 @@ app.include_router(simulation.router)
 app.include_router(admin.router)
 app.include_router(research.router)
 app.include_router(websocket.router)
+
+# Serve optional ELMS CONTROL and ELMS WEB modules from the authoritative backend
+_repo_root = Path(__file__).resolve().parents[2]
+_control_dir = _repo_root / "elms_control"
+_web_dir = _repo_root / "elms_web"
+if _control_dir.exists():
+    app.mount("/control", StaticFiles(directory=str(_control_dir), html=True), name="elms_control")
+if _web_dir.exists():
+    app.mount("/web", StaticFiles(directory=str(_web_dir), html=True), name="elms_web")
 
 
 @app.get("/health/live", tags=["Health"])

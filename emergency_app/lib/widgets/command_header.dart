@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 
 import '../core/theme/hud_theme.dart';
@@ -15,6 +13,8 @@ class CommandHeader extends StatelessWidget {
     required this.wsStatus,
     required this.latencyMs,
     required this.onSettingsTap,
+    this.onReadinessTap,
+    this.onTimelineTap,
   });
 
   final String vehicleId;
@@ -22,160 +22,123 @@ class CommandHeader extends StatelessWidget {
   final WsConnectionStatus wsStatus;
   final int? latencyMs;
   final VoidCallback onSettingsTap;
+  final VoidCallback? onReadinessTap;
+  final VoidCallback? onTimelineTap;
 
   @override
   Widget build(BuildContext context) {
+    final p = ElmsPalette.of(context);
     final isActive = phase == MissionPhase.active;
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: HudColors.surface.withValues(alpha: 0.90),
-            border: const Border(
-              bottom: BorderSide(color: HudColors.border, width: 1),
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: p.surface,
+        border: Border(bottom: BorderSide(color: p.border, width: 1)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: isActive ? p.redContainer : p.softMint,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: (isActive ? p.red : p.teal).withValues(alpha: 0.45)),
+            ),
+            child: Icon(
+              isActive ? Icons.emergency_rounded : Icons.local_shipping_outlined,
+              color: isActive ? p.red : p.teal,
+              size: 19,
             ),
           ),
-          child: Row(
-            children: [
-              _AnimatedSirenEmblem(active: isActive),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
                   children: [
-                    Row(
-                      children: [
-                        const Text(
-                          'ELMS',
-                          style: TextStyle(
-                            color: HudColors.textSecondary,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 1.0,
-                          ),
+                    Flexible(
+                      child: Text(
+                        'ELMS',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: p.textSecondary,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.6,
                         ),
-                        const SizedBox(width: 5),
-                        Flexible(
-                          child: Text(
-                            vehicleId,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: HudTextStyles.monoMd.copyWith(
-                              color: HudColors.textPrimary,
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.4,
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
-                    const SizedBox(height: 3),
-                    MissionStatusIndicator(phase: phase),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      flex: 2,
+                      child: Text(
+                        vehicleId,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: p.textPrimary,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
                   ],
                 ),
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                flex: 0,
-                child: WsLatencyBadge(status: wsStatus, latencyMs: latencyMs),
-              ),
-              const SizedBox(width: 4),
-              Material(
-                color: HudColors.surfaceElevated.withValues(alpha: 0.9),
-                borderRadius: BorderRadius.circular(10),
-                child: InkWell(
-                  onTap: onSettingsTap,
-                  borderRadius: BorderRadius.circular(10),
-                  child: Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: HudColors.border),
-                    ),
-                    child: const Icon(
-                      Icons.tune_rounded,
-                      color: HudColors.textPrimary,
-                      size: 18,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _AnimatedSirenEmblem extends StatefulWidget {
-  const _AnimatedSirenEmblem({required this.active});
-  final bool active;
-
-  @override
-  State<_AnimatedSirenEmblem> createState() => _AnimatedSirenEmblemState();
-}
-
-class _AnimatedSirenEmblemState extends State<_AnimatedSirenEmblem>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _anim = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  );
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.active) _anim.repeat(reverse: true);
-  }
-
-  @override
-  void didUpdateWidget(covariant _AnimatedSirenEmblem oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.active && !_anim.isAnimating) {
-      _anim.repeat(reverse: true);
-    } else if (!widget.active && _anim.isAnimating) {
-      _anim.stop();
-      _anim.reset();
-    }
-  }
-
-  @override
-  void dispose() {
-    _anim.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _anim,
-      builder: (context, _) {
-        final color = widget.active ? HudColors.crimson : HudColors.cyan;
-        final bgAlpha = widget.active ? 0.18 + 0.25 * _anim.value : 0.12;
-        return Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: bgAlpha),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: color.withValues(alpha: widget.active ? 0.85 : 0.45),
-              width: 1.2,
+                const SizedBox(height: 3),
+                MissionStatusIndicator(phase: phase),
+              ],
             ),
           ),
-          child: Icon(
-            widget.active ? Icons.emergency_rounded : Icons.shield_outlined,
-            color: color,
-            size: 19,
+          const SizedBox(width: 4),
+          Flexible(
+            flex: 0,
+            child: WsLatencyBadge(status: wsStatus, latencyMs: latencyMs),
           ),
-        );
-      },
+          if (onReadinessTap != null || onTimelineTap != null)
+            PopupMenuButton<String>(
+              tooltip: 'Operations Menu',
+              padding: EdgeInsets.zero,
+              icon: Icon(Icons.more_vert_rounded, color: p.textPrimary, size: 20),
+              onSelected: (value) {
+                if (value == 'readiness') onReadinessTap?.call();
+                if (value == 'timeline') onTimelineTap?.call();
+              },
+              itemBuilder: (_) => [
+                if (onReadinessTap != null)
+                  const PopupMenuItem(
+                    value: 'readiness',
+                    child: ListTile(
+                      dense: true,
+                      leading: Icon(Icons.fact_check_outlined),
+                      title: Text('System Readiness Hub'),
+                    ),
+                  ),
+                if (onTimelineTap != null)
+                  const PopupMenuItem(
+                    value: 'timeline',
+                    child: ListTile(
+                      dense: true,
+                      leading: Icon(Icons.timeline_rounded),
+                      title: Text('Mission Alert Timeline'),
+                    ),
+                  ),
+              ],
+            ),
+          IconButton(
+            tooltip: 'Settings',
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 48),
+            padding: EdgeInsets.zero,
+            icon: Icon(Icons.tune_rounded, color: p.textPrimary, size: 20),
+            onPressed: onSettingsTap,
+          ),
+        ],
+      ),
     );
   }
 }

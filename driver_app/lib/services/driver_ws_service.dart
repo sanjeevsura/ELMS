@@ -15,6 +15,7 @@ class DriverWsService {
   bool _shouldReconnect = false;
   int _backoffSeconds = 1;
   String? _currentHost;
+  String? _authToken;
   String _vehicleId = 'V102';
 
   final StreamController<Map<String, dynamic>> _eventsController =
@@ -28,9 +29,10 @@ class DriverWsService {
   Stream<DriverWsStatus> get statusStream => _statusController.stream;
   Stream<int?> get latencyStream => _latencyController.stream;
 
-  void connect(String host, {required String vehicleId}) {
+  void connect(String host, {required String vehicleId, String? authToken}) {
     _currentHost = host;
     _vehicleId = vehicleId;
+    _authToken = authToken;
     _shouldReconnect = true;
     _backoffSeconds = 1;
     _openSocket();
@@ -43,7 +45,10 @@ class DriverWsService {
 
     _statusController.add(DriverWsStatus.connecting);
     try {
-      final uri = Uri.parse('ws://$host/ws/driver/$_vehicleId');
+      final query = (_authToken != null && _authToken!.isNotEmpty)
+          ? '?token=${Uri.encodeQueryComponent(_authToken!)}'
+          : '';
+      final uri = Uri.parse('ws://$host/ws/driver/$_vehicleId$query');
       _channel = WebSocketChannel.connect(uri);
       _sub = _channel!.stream.listen(
         (raw) {

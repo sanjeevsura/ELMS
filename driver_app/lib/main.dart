@@ -40,11 +40,16 @@ class _ElmsDriverAppState extends State<ElmsDriverApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'ELMS Driver Co-Pilot',
-      debugShowCheckedModeBanner: false,
-      theme: buildDriverHudTheme(),
-      home: DriverDashboardScreen(controller: _controller),
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'ELMS Drive',
+          debugShowCheckedModeBanner: false,
+          theme: buildDriverHudTheme(lowLight: _controller.lowLightTheme),
+          home: DriverDashboardScreen(controller: _controller),
+        );
+      },
     );
   }
 }

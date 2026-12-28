@@ -113,6 +113,7 @@ class FcmPushNotificationService implements PushNotificationService {
     _initialized = true;
 
     try {
+      if (kIsWeb) return;
       const initSettings = InitializationSettings(
         android: AndroidInitializationSettings('@mipmap/ic_launcher'),
       );

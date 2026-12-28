@@ -1,0 +1,9 @@
+{
+  "name": "ELMS Web Advisory Co-Pilot",
+  "short_name": "ELMS Web",
+  "start_url": "/web/",
+  "display": "standalone",
+  "background_color": "#F7F8F2",
+  "theme_color": "#087E83",
+  "description": "Optional anonymous browser-based emergency advisory participation for ELMS."
+}

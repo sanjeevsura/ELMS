@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../core/design/elms_components.dart';
 import '../core/theme/hud_theme.dart';
 import '../models/elms_models.dart';
 import '../services/emergency_controller.dart';
+import '../services/ws_service.dart';
 
 class MissionActivationScreen extends StatefulWidget {
   const MissionActivationScreen({
@@ -18,12 +20,24 @@ class MissionActivationScreen extends StatefulWidget {
 
 class _MissionActivationScreenState extends State<MissionActivationScreen> {
   late EmergencyType _selectedType = widget.controller.emergencyType;
+  bool _simulationMode = false;
   bool _submitting = false;
+  String? _selectedDestId;
+
+  @override
+  void initState() {
+    super.initState();
+    _simulationMode = widget.controller.simEnabled;
+    widget.controller.refreshReadiness();
+  }
 
   Future<void> _activate() async {
     if (_submitting) return;
     setState(() => _submitting = true);
-    await widget.controller.startMissionWithType(_selectedType);
+    await widget.controller.startMissionWithType(
+      _selectedType,
+      simulationMode: _simulationMode,
+    );
     if (!mounted) return;
     setState(() => _submitting = false);
     Navigator.of(context).pop();
@@ -31,233 +45,316 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final vehicleId = widget.controller.corridor.emergencyId;
+    return AnimatedBuilder(
+      animation: widget.controller,
+      builder: (context, _) {
+        final p = ElmsPalette.of(context);
+        final ctrl = widget.controller;
+        final vehicleId = ctrl.corridor.emergencyId;
+        final routePreview = ctrl.routePreview;
+        final backendReady = ctrl.lastHealthCheck?.reachable == true &&
+            ctrl.lastHealthCheck?.dbConnected == true;
+        final wsReady = ctrl.wsStatus == WsConnectionStatus.connected;
 
-    return Scaffold(
-      backgroundColor: HudColors.background,
-      body: SafeArea(
-        child: Column(
-          children: [
-            // Header
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: const BoxDecoration(
-                color: HudColors.surface,
-                border: Border(bottom: BorderSide(color: HudColors.border)),
-              ),
-              child: Row(
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.arrow_back_rounded, color: HudColors.textPrimary),
-                    onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+        return Scaffold(
+          backgroundColor: p.background,
+          body: SafeArea(
+            child: Column(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: p.surface,
+                    border: Border(bottom: BorderSide(color: p.border)),
                   ),
-                  const SizedBox(width: 4),
-                  Expanded(
+                  child: Row(
+                    children: [
+                      IconButton(
+                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                        icon: Icon(Icons.arrow_back_rounded, color: p.textPrimary),
+                        onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'MISSION ACTIVATION',
+                              style: TextStyle(
+                                color: p.teal,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.9,
+                              ),
+                            ),
+                            Text(
+                              'Select Emergency Type',
+                              style: TextStyle(
+                                color: p.textPrimary,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'MISSION ACTIVATION',
-                          style: HudTextStyles.labelSm.copyWith(
-                            color: HudColors.cyan,
-                            fontSize: 10,
+                        // Locked Vehicle Identity Card
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: p.surface,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: p.border),
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 42,
+                                height: 42,
+                                decoration: BoxDecoration(
+                                  color: p.softMint,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: p.teal.withValues(alpha: 0.35)),
+                                ),
+                                child: Icon(Icons.local_shipping_outlined, color: p.teal, size: 22),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'REGISTERED VEHICLE ID',
+                                      style: TextStyle(
+                                        color: p.textSecondary,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: 0.7,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      vehicleId,
+                                      style: TextStyle(
+                                        color: p.textPrimary,
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w800,
+                                        fontFeatures: const [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: p.surfaceSubtle,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(color: p.border),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.lock_outline, size: 12, color: p.textSecondary),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'LOCKED',
+                                      style: TextStyle(
+                                        color: p.textSecondary,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        const Text(
-                          'Select Emergency Type',
-                          style: TextStyle(
-                            color: HudColors.textPrimary,
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
+
+                        const SizedBox(height: 16),
+                        Text(
+                          'Mission Mode',
+                          style: TextStyle(color: p.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _ModeChoiceButton(
+                                title: 'Live Prototype',
+                                subtitle: 'Real GPS & live fleet',
+                                icon: Icons.sensors_rounded,
+                                selected: !_simulationMode,
+                                accent: p.emerald,
+                                onTap: () => setState(() => _simulationMode = false),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: _ModeChoiceButton(
+                                title: 'Research Sim',
+                                subtitle: 'Isolated 4-veh scenario',
+                                icon: Icons.science_outlined,
+                                selected: _simulationMode,
+                                accent: p.amber,
+                                onTap: () => setState(() => _simulationMode = true),
+                              ),
+                            ),
+                          ],
+                        ),
+
+                        const SizedBox(height: 18),
+                        Text(
+                          'Mission Classification',
+                          style: TextStyle(color: p.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 8),
+                        for (final type in EmergencyType.values) ...[
+                          _MissionTypeOptionCard(
+                            type: type,
+                            selected: _selectedType == type,
+                            onTap: () => setState(() => _selectedType = type),
                           ),
+                          const SizedBox(height: 10),
+                        ],
+
+                        const SizedBox(height: 12),
+                        Text(
+                          'Optional Destination (Tap to Select — No Typing)',
+                          style: TextStyle(color: p.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ChoiceChip(
+                              label: const Text('Heading Only'),
+                              selected: _selectedDestId == null,
+                              onSelected: (_) {
+                                setState(() => _selectedDestId = null);
+                                ctrl.selectDestination(null);
+                              },
+                            ),
+                            for (final preset in DestinationPreset.defaults)
+                              ChoiceChip(
+                                label: Text(preset.name),
+                                selected: _selectedDestId == preset.id,
+                                onSelected: (_) {
+                                  setState(() => _selectedDestId = preset.id);
+                                  ctrl.selectDestination(preset.location);
+                                },
+                              ),
+                          ],
+                        ),
+                        if (routePreview != null) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: p.surfaceSubtle,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: p.border),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(Icons.alt_route_rounded, size: 16, color: p.teal),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      routePreview.roadMatched ? 'OSRM Road Context' : 'Geodesic Route Preview',
+                                      style: TextStyle(
+                                        color: p.textPrimary,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    Text(
+                                      '${(routePreview.distanceM / 1000).toStringAsFixed(2)} km',
+                                      style: TextStyle(
+                                        color: p.teal,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                        fontFeatures: const [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  routePreview.disclaimer,
+                                  style: TextStyle(color: p.textSecondary, fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+
+                        const SizedBox(height: 16),
+                        Text(
+                          'Preflight Readiness',
+                          style: TextStyle(color: p.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ElmsStatusChip(
+                              label: backendReady ? 'Backend & DB OK' : 'Backend Unverified',
+                              color: backendReady ? p.emerald : p.amber,
+                              backgroundColor: backendReady ? p.softMint : p.amberContainer,
+                              icon: backendReady ? Icons.check_circle_outline : Icons.warning_amber_rounded,
+                            ),
+                            ElmsStatusChip(
+                              label: wsReady ? 'WS Connected' : 'WS ${ctrl.wsStatus.name}',
+                              color: wsReady ? p.emerald : p.amber,
+                              backgroundColor: wsReady ? p.softMint : p.amberContainer,
+                              icon: Icons.wifi_tethering_rounded,
+                            ),
+                            ElmsStatusChip(
+                              label: _simulationMode
+                                  ? 'Simulated Telemetry'
+                                  : (ctrl.gpsStatus.available ? 'GPS Ready' : 'GPS ${ctrl.gpsStatus.permissionLabel}'),
+                              color: (_simulationMode || ctrl.gpsStatus.available) ? p.emerald : p.amber,
+                              backgroundColor: (_simulationMode || ctrl.gpsStatus.available)
+                                  ? p.softMint
+                                  : p.amberContainer,
+                              icon: _simulationMode ? Icons.science_outlined : Icons.gps_fixed_rounded,
+                            ),
+                          ],
                         ),
                       ],
                     ),
                   ),
-                ],
-              ),
-            ),
-
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Locked Vehicle Identity Card
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: HudColors.surface,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: HudColors.border),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 40,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              color: HudColors.cyanContainer,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: HudColors.cyan.withValues(alpha: 0.5)),
-                            ),
-                            child: const Icon(
-                              Icons.directions_car_rounded,
-                              color: HudColors.cyan,
-                              size: 20,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'REGISTERED VEHICLE ID',
-                                  style: HudTextStyles.labelSm.copyWith(fontSize: 9.5),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  vehicleId,
-                                  style: HudTextStyles.monoLg.copyWith(fontSize: 20),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: HudColors.surfaceElevated,
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(color: HudColors.border),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.lock_outline, size: 11, color: HudColors.textSecondary),
-                                const SizedBox(width: 4),
-                                Text(
-                                  'LOCKED',
-                                  style: HudTextStyles.monoSm.copyWith(fontSize: 9.5),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    const SizedBox(height: 20),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            'Mission Classification',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: HudColors.textPrimary,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            'Active dispatch class',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.end,
-                            style: HudTextStyles.labelSm.copyWith(fontSize: 10),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-
-                    for (final type in EmergencyType.values) ...[
-                      _MissionTypeOptionCard(
-                        type: type,
-                        selected: _selectedType == type,
-                        onTap: () => setState(() => _selectedType = type),
-                      ),
-                      const SizedBox(height: 10),
-                    ],
-
-                    const SizedBox(height: 10),
-
-                    // Dispatch Payload Confirmation
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: HudColors.surface,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: HudColors.border),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'DISPATCH PAYLOAD CONFIRMATION',
-                            style: HudTextStyles.labelSm.copyWith(fontSize: 9.5),
-                          ),
-                          const SizedBox(height: 10),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              const Text(
-                                'Vehicle ID',
-                                style: TextStyle(color: HudColors.textSecondary, fontSize: 13),
-                              ),
-                              Text(
-                                vehicleId,
-                                style: HudTextStyles.monoMd.copyWith(fontSize: 13),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              const Text(
-                                'Mission Type',
-                                style: TextStyle(color: HudColors.textSecondary, fontSize: 13),
-                              ),
-                              Text(
-                                _selectedType.apiValue,
-                                style: HudTextStyles.monoMd.copyWith(
-                                  color: _colorForType(_selectedType),
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
                 ),
-              ),
-            ),
 
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+                  child: SizedBox(
                     width: double.infinity,
                     height: 50,
                     child: ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: HudColors.crimson,
+                        backgroundColor: _simulationMode ? p.amber : p.red,
                         foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        elevation: 0,
                       ),
                       onPressed: _submitting ? null : _activate,
                       icon: _submitting
@@ -266,24 +363,81 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                               height: 18,
                               child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                             )
-                          : const Icon(Icons.emergency_share_rounded),
-                      label: const Text(
-                        'CONFIRM & ACTIVATE MISSION',
-                        style: TextStyle(
+                          : Icon(_simulationMode ? Icons.science_rounded : Icons.emergency_share_rounded, size: 20),
+                      label: Text(
+                        _submitting
+                            ? 'ACTIVATING...'
+                            : (_simulationMode
+                                ? 'START ISOLATED SIMULATION'
+                                : 'CONFIRM & ACTIVATE MISSION'),
+                        style: const TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w800,
-                          letterSpacing: 0.8,
+                          letterSpacing: 0.7,
                         ),
                       ),
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  TextButton(
-                    onPressed: _submitting ? null : () => Navigator.of(context).pop(),
-                    child: const Text(
-                      'Cancel',
-                      style: TextStyle(color: HudColors.textSecondary),
-                    ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ModeChoiceButton extends StatelessWidget {
+  const _ModeChoiceButton({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.selected,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final bool selected;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = ElmsPalette.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 56),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: selected ? accent.withValues(alpha: 0.12) : p.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: selected ? accent : p.border, width: selected ? 1.5 : 1),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, color: selected ? accent : p.textSecondary, size: 20),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: p.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w800),
+                  ),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: p.textSecondary, fontSize: 10.5),
                   ),
                 ],
               ),
@@ -292,14 +446,6 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
         ),
       ),
     );
-  }
-
-  static Color _colorForType(EmergencyType type) {
-    return switch (type) {
-      EmergencyType.ambulance => HudColors.crimson,
-      EmergencyType.fire => HudColors.amber,
-      EmergencyType.police => HudColors.cyan,
-    };
   }
 }
 
@@ -316,72 +462,62 @@ class _MissionTypeOptionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (Color color, IconData icon) = switch (type) {
-      EmergencyType.ambulance => (HudColors.crimson, Icons.medical_services_rounded),
-      EmergencyType.fire => (HudColors.amber, Icons.local_fire_department_rounded),
-      EmergencyType.police => (HudColors.cyan, Icons.local_police_rounded),
+    final p = ElmsPalette.of(context);
+    final accent = switch (type) {
+      EmergencyType.ambulance => p.red,
+      EmergencyType.fire => p.orange,
+      EmergencyType.police => p.teal,
+    };
+    final icon = switch (type) {
+      EmergencyType.ambulance => Icons.local_hospital_rounded,
+      EmergencyType.fire => Icons.local_fire_department_rounded,
+      EmergencyType.police => Icons.local_police_rounded,
     };
 
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: selected ? color.withValues(alpha: 0.12) : HudColors.surface,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: selected ? color : HudColors.border,
-              width: selected ? 1.5 : 1.0,
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 64),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: selected ? accent.withValues(alpha: 0.1) : p.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: selected ? accent : p.border, width: selected ? 1.6 : 1),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, color: accent, size: 22),
             ),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: color.withValues(alpha: 0.45)),
-                ),
-                child: Icon(icon, color: color, size: 22),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    type.displayTitle,
+                    style: TextStyle(color: p.textPrimary, fontSize: 14, fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    type.description,
+                    style: TextStyle(color: p.textSecondary, fontSize: 12),
+                  ),
+                ],
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      type.displayTitle,
-                      style: const TextStyle(
-                        color: HudColors.textPrimary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      type.description,
-                      style: const TextStyle(
-                        color: HudColors.textSecondary,
-                        fontSize: 11.5,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
-                color: selected ? color : HudColors.textSecondary,
-                size: 20,
-              ),
-            ],
-          ),
+            ),
+            Icon(
+              selected ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+              color: selected ? accent : p.textSecondary,
+            ),
+          ],
         ),
       ),
     );

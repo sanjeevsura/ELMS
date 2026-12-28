@@ -46,10 +46,13 @@ sequenceDiagram
 
 ```text
 ieee project 2/
-├── backend/          # FastAPI + Motor (MongoDB) + Engine + Simulator + Metrics
-├── emergency_app/    # Standalone Flutter Emergency Dispatch App (AMB001)
-├── driver_app/       # Standalone Flutter Driver Co-Pilot App (V102)
-└── README.md         # Root architecture, setup, API, & research guide
+├── backend/          # ELMS CORE: FastAPI + Motor (MongoDB) + Engine + Simulator + Research APIs
+├── emergency_app/    # ELMS COMMAND: Standalone Flutter Emergency Operations App (AMB001)
+├── driver_app/       # ELMS DRIVE: Standalone Flutter Driver Advisory Co-Pilot App (V102)
+├── elms_control/     # ELMS CONTROL + RESEARCH: Responsive Authority & Research Web Console (/control/)
+├── elms_web/         # ELMS WEB: Optional Lightweight Browser Participation PWA (/web/)
+├── deploy/           # Reverse-proxy TLS/WSS config + Docker Compose deployment
+└── audit_reports/    # Baseline audits, Phase 1 remediation, traceability matrix & benchmarks
 ```
 
 All mathematical calculations occur strictly inside `backend/`. Neither Flutter application duplicates trajectory prediction, corridor polygon generation, obstruction scoring, or maneuver selection.
@@ -126,7 +129,14 @@ flutter run
 
 | Method & Path | Purpose |
 |---|---|
-| `GET /health` | Backend, MongoDB, index, & WS health |
+| `GET /health` & `/health/live` & `/health/ready` | Backend, MongoDB, index, FCM & readiness checks |
+| `POST /api/auth/session` | Issue anonymous HMAC-SHA256 bearer session token |
+| `POST /api/emergency/route-preview` | Advisory OSRM/geodesic route preview |
+| `GET /api/emergency/active` & `/{id}/report` | Active missions & completion report |
+| `POST /api/vehicles/{id}/consent` & `DELETE /api/vehicles/{id}` | Opt-in consent & complete withdrawal |
+| `POST /api/alerts/{id}/receipt` | Confirm device receipt / UI display latency |
+| `GET /api/admin/*` | Authority overview, redacted vehicles, unit enrollment & audit logs |
+| `GET/POST /api/research/*` | 18 isolated scenarios, replay & `N=4..1000` multi-algorithm benchmarks |
 | `POST /api/emergency/start` | Start mission & compute initial corridor |
 | `POST /api/emergency/stop` | Stop mission & deactivate corridor |
 | `POST /api/emergency/{id}/update` | Update emergency GPS, score vehicles, broadcast |

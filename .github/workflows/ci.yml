@@ -1,0 +1,49 @@
+name: ELMS CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+      - name: Run pytest suite
+        working-directory: backend
+        run: pytest -v
+
+  flutter-emergency:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Analyze & test emergency_app
+        working-directory: emergency_app
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+  flutter-driver:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Analyze & test driver_app
+        working-directory: driver_app
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test

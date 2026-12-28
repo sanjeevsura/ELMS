@@ -9,12 +9,14 @@ class LaneGuidanceWidget extends StatefulWidget {
     required this.signedLateralOffsetM,
     this.width = 112,
     this.height = 104,
+    this.reducedMotion = false,
   });
 
   final String action;
   final double signedLateralOffsetM;
   final double width;
   final double height;
+  final bool reducedMotion;
 
   @override
   State<LaneGuidanceWidget> createState() => _LaneGuidanceWidgetState();
@@ -46,10 +48,11 @@ class _LaneGuidanceWidgetState extends State<LaneGuidanceWidget>
   }
 
   bool _shouldAnimate(String action) =>
-      action == 'MOVE_LEFT_WHEN_SAFE' ||
-      action == 'MOVE_RIGHT_WHEN_SAFE' ||
-      action == 'SLOW_DOWN_AND_KEEP_CLEAR' ||
-      action == 'GENERAL_WARNING';
+      !widget.reducedMotion &&
+      (action == 'MOVE_LEFT_WHEN_SAFE' ||
+          action == 'MOVE_RIGHT_WHEN_SAFE' ||
+          action == 'SLOW_DOWN_AND_KEEP_CLEAR' ||
+          action == 'GENERAL_WARNING');
 
   @override
   void dispose() {
@@ -59,6 +62,8 @@ class _LaneGuidanceWidgetState extends State<LaneGuidanceWidget>
 
   @override
   Widget build(BuildContext context) {
+    final p = DriverPalette.of(context);
+    final disableAnim = widget.reducedMotion || (MediaQuery.maybeDisableAnimationsOf(context) == true);
     return AnimatedBuilder(
       animation: _anim,
       builder: (context, _) {
@@ -67,7 +72,8 @@ class _LaneGuidanceWidgetState extends State<LaneGuidanceWidget>
           painter: LaneGuidancePainter(
             action: widget.action,
             signedLateralOffsetM: widget.signedLateralOffsetM,
-            pulseValue: _anim.value,
+            pulseValue: disableAnim ? 0.0 : _anim.value,
+            palette: p,
           ),
         );
       },
@@ -80,11 +86,13 @@ class LaneGuidancePainter extends CustomPainter {
     required this.action,
     required this.signedLateralOffsetM,
     required this.pulseValue,
+    this.palette = DriverPalette.day,
   });
 
   final String action;
   final double signedLateralOffsetM;
   final double pulseValue;
+  final DriverPalette palette;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -92,94 +100,78 @@ class LaneGuidancePainter extends CustomPainter {
       Offset.zero & size,
       const Radius.circular(10),
     );
-    final roadPaint = Paint()..color = DriverHudColors.background;
-    canvas.drawRRect(roadRect, roadPaint);
+    canvas.drawRRect(roadRect, Paint()..color = palette.surface);
 
-    // Highlight active emergency corridor lane (left or center-right depending on offset)
-    final accentColor = _colorForAction(action);
+    final accentColor = _colorForAction(action, palette);
     final corridorLeft = size.width * 0.48;
     final corridorRect = Rect.fromLTWH(corridorLeft, 4, size.width * 0.46, size.height - 8);
 
     if (action != 'NO_ALERT') {
       final corridorPaint = Paint()
-        ..color = DriverHudColors.crimson.withValues(alpha: 0.14 + 0.12 * pulseValue);
+        ..color = palette.red.withValues(alpha: 0.12 + 0.08 * pulseValue);
       canvas.drawRect(corridorRect, corridorPaint);
     }
 
-    // Road border
-    final borderPaint = Paint()
-      ..color = DriverHudColors.border
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.4;
-    canvas.drawRRect(roadRect, borderPaint);
+    canvas.drawRRect(
+      roadRect,
+      Paint()
+        ..color = palette.border
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4,
+    );
 
-    // Dashed lane divider
     final dashPaint = Paint()
-      ..color = DriverHudColors.textSecondary.withValues(alpha: 0.55)
+      ..color = palette.textSecondary.withValues(alpha: 0.5)
       ..strokeWidth = 2.0;
     final midX = size.width * 0.5;
     for (double y = 8; y < size.height - 8; y += 14) {
       canvas.drawLine(Offset(midX, y), Offset(midX, (y + 7).clamp(0, size.height - 8)), dashPaint);
     }
 
-    // Emergency vehicle icon near bottom of corridor lane when active
     if (action != 'NO_ALERT') {
       final emgRect = RRect.fromRectAndRadius(
         Rect.fromCenter(
           center: Offset(size.width * 0.72, size.height * 0.78),
-          width: 18,
-          height: 24,
+          width: 16,
+          height: 22,
         ),
         const Radius.circular(4),
       );
-      canvas.drawRRect(emgRect, Paint()..color = DriverHudColors.crimson);
+      canvas.drawRRect(emgRect, Paint()..color = palette.red);
     }
 
-    // Driver vehicle position
     final driverX = action == 'STAY_IN_LANE'
         ? (signedLateralOffsetM < 0 ? size.width * 0.27 : size.width * 0.73)
         : size.width * 0.50;
     final driverCenter = Offset(driverX, size.height * 0.36);
 
     final driverRect = RRect.fromRectAndRadius(
-      Rect.fromCenter(center: driverCenter, width: 20, height: 28),
+      Rect.fromCenter(center: driverCenter, width: 18, height: 24),
       const Radius.circular(5),
     );
-    canvas.drawRRect(driverRect, Paint()..color = DriverHudColors.indigo);
-    canvas.drawRRect(
-      driverRect,
-      Paint()
-        ..color = Colors.white.withValues(alpha: 0.8)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.2,
-    );
+    canvas.drawRRect(driverRect, Paint()..color = palette.teal);
 
-    // Maneuver arrow
     final arrowPaint = Paint()
       ..color = accentColor
       ..strokeWidth = 3.0
       ..strokeCap = StrokeCap.round
       ..style = PaintingStyle.stroke;
 
-    final shift = pulseValue * 5.0;
+    final shift = pulseValue * 4.0;
     if (action == 'MOVE_LEFT_WHEN_SAFE') {
-      final start = Offset(driverCenter.dx - 10, driverCenter.dy);
-      final end = Offset(14 - shift * 0.5, driverCenter.dy);
-      _drawArrow(canvas, start, end, arrowPaint);
+      _drawArrow(canvas, Offset(driverCenter.dx - 10, driverCenter.dy),
+          Offset(12 - shift * 0.4, driverCenter.dy), arrowPaint);
     } else if (action == 'MOVE_RIGHT_WHEN_SAFE') {
-      final start = Offset(driverCenter.dx + 10, driverCenter.dy);
-      final end = Offset(size.width - 14 + shift * 0.5, driverCenter.dy);
-      _drawArrow(canvas, start, end, arrowPaint);
+      _drawArrow(canvas, Offset(driverCenter.dx + 10, driverCenter.dy),
+          Offset(size.width - 12 + shift * 0.4, driverCenter.dy), arrowPaint);
     } else if (action == 'STAY_IN_LANE' || action == 'NO_ALERT') {
-      final start = Offset(driverCenter.dx, driverCenter.dy - 14);
-      final end = Offset(driverCenter.dx, 10);
-      _drawArrow(canvas, start, end, arrowPaint);
-    } else if (action == 'SLOW_DOWN_AND_KEEP_CLEAR' || action == 'GENERAL_WARNING') {
-      // Stop / caution bar above driver vehicle
+      _drawArrow(canvas, Offset(driverCenter.dx, driverCenter.dy - 12),
+          Offset(driverCenter.dx, 10), arrowPaint);
+    } else {
       canvas.drawLine(
-        Offset(driverCenter.dx - 16, driverCenter.dy - 18),
-        Offset(driverCenter.dx + 16, driverCenter.dy - 18),
-        arrowPaint..strokeWidth = 4.0,
+        Offset(driverCenter.dx - 14, driverCenter.dy - 16),
+        Offset(driverCenter.dx + 14, driverCenter.dy - 16),
+        arrowPaint..strokeWidth = 3.5,
       );
     }
   }
@@ -191,21 +183,21 @@ class LaneGuidancePainter extends CustomPainter {
     if (len < 1e-3) return;
     final ux = dir.dx / len;
     final uy = dir.dy / len;
-    const headLen = 7.0;
+    const headLen = 6.5;
     final p1 = Offset(end.dx - headLen * (ux - uy * 0.7), end.dy - headLen * (uy + ux * 0.7));
     final p2 = Offset(end.dx - headLen * (ux + uy * 0.7), end.dy - headLen * (uy - ux * 0.7));
     canvas.drawLine(end, p1, paint);
     canvas.drawLine(end, p2, paint);
   }
 
-  static Color _colorForAction(String action) {
+  static Color _colorForAction(String action, DriverPalette p) {
     switch (action) {
       case 'NO_ALERT':
-        return DriverHudColors.emerald;
+        return p.emerald;
       case 'STAY_IN_LANE':
-        return DriverHudColors.amber;
+        return p.amber;
       default:
-        return DriverHudColors.crimson;
+        return p.red;
     }
   }
 
@@ -213,5 +205,6 @@ class LaneGuidancePainter extends CustomPainter {
   bool shouldRepaint(covariant LaneGuidancePainter oldDelegate) =>
       oldDelegate.action != action ||
       oldDelegate.signedLateralOffsetM != signedLateralOffsetM ||
-      oldDelegate.pulseValue != pulseValue;
+      oldDelegate.pulseValue != pulseValue ||
+      oldDelegate.palette != palette;
 }

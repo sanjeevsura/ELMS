@@ -13,8 +13,10 @@ class DriverAlertEntry {
     required this.safetyStatus,
     required this.reason,
     required this.timestamp,
+    this.alertSeverity = 'WARNING',
     this.acknowledged = false,
     this.ackRoundtripMs,
+    this.whyAdvisory = const {},
   });
 
   final String alertId;
@@ -26,8 +28,10 @@ class DriverAlertEntry {
   final String safetyStatus;
   final String reason;
   final String timestamp;
+  final String alertSeverity;
   final bool acknowledged;
   final double? ackRoundtripMs;
+  final Map<String, dynamic> whyAdvisory;
 
   DriverAlertEntry copyWith({
     bool? acknowledged,
@@ -43,8 +47,10 @@ class DriverAlertEntry {
       safetyStatus: safetyStatus,
       reason: reason,
       timestamp: timestamp,
+      alertSeverity: alertSeverity,
       acknowledged: acknowledged ?? this.acknowledged,
       ackRoundtripMs: ackRoundtripMs ?? this.ackRoundtripMs,
+      whyAdvisory: whyAdvisory,
     );
   }
 
@@ -52,6 +58,7 @@ class DriverAlertEntry {
         'alert_id': alertId,
         'emergency_id': emergencyId,
         'assigned_action': action,
+        'alert_severity': alertSeverity,
         'distance_m': distanceM,
         'eta_seconds': etaSeconds,
         'obstruction_score': obstructionScore,
@@ -60,6 +67,7 @@ class DriverAlertEntry {
         'created_at': timestamp,
         'acknowledged': acknowledged,
         'ack_roundtrip_ms': ackRoundtripMs,
+        'why_advisory': whyAdvisory,
       };
 
   factory DriverAlertEntry.fromJson(Map<String, dynamic> json) {
@@ -67,6 +75,7 @@ class DriverAlertEntry {
       alertId: json['alert_id'] as String? ?? 'LOCAL',
       emergencyId: json['emergency_id'] as String? ?? 'AMB001',
       action: (json['assigned_action'] ?? json['action']) as String? ?? 'NO_ALERT',
+      alertSeverity: json['alert_severity'] as String? ?? 'WARNING',
       distanceM: (json['distance_m'] as num?)?.toDouble() ?? 0.0,
       etaSeconds: (json['eta_seconds'] as num?)?.toDouble() ?? 0.0,
       obstructionScore: (json['obstruction_score'] as num?)?.toDouble() ?? 0.0,
@@ -75,6 +84,7 @@ class DriverAlertEntry {
       timestamp: (json['created_at'] ?? json['timestamp']) as String? ?? '',
       acknowledged: json['acknowledged'] == true,
       ackRoundtripMs: (json['ack_roundtrip_ms'] as num?)?.toDouble(),
+      whyAdvisory: (json['why_advisory'] as Map<String, dynamic>?) ?? const {},
     );
   }
 
@@ -106,7 +116,13 @@ class DriverGuidanceState {
     required this.etaSeconds,
     required this.signedLateralOffsetM,
     required this.reason,
+    this.alertSeverity = 'NOMINAL',
+    this.advisoryMessage = 'No active advisory',
+    this.expiresAt,
+    this.lastSyncAt,
+    this.whyAdvisory = const {},
     this.activeEmergencyId,
+    this.activeEmergencyType,
     this.activeAlertId,
     this.acknowledged = false,
     this.lastAckRoundtripMs,
@@ -129,7 +145,13 @@ class DriverGuidanceState {
   final double etaSeconds;
   final double signedLateralOffsetM;
   final String reason;
+  final String alertSeverity;
+  final String advisoryMessage;
+  final DateTime? expiresAt;
+  final DateTime? lastSyncAt;
+  final Map<String, dynamic> whyAdvisory;
   final String? activeEmergencyId;
+  final String? activeEmergencyType;
   final String? activeAlertId;
   final bool acknowledged;
   final double? lastAckRoundtripMs;
@@ -145,6 +167,15 @@ class DriverGuidanceState {
       assignedAction == 'GENERAL_WARNING';
 
   bool get isActionable => assignedAction != 'NO_ALERT';
+
+  bool get isDriveMode => speedKmh >= 8.0;
+
+  bool get isExpired => expiresAt != null && DateTime.now().toUtc().isAfter(expiresAt!);
+
+  bool get isDataFresh {
+    if (lastSyncAt == null) return false;
+    return DateTime.now().difference(lastSyncAt!).inSeconds <= 30;
+  }
 
   factory DriverGuidanceState.initial() => const DriverGuidanceState(
         vehicleId: 'V102',
@@ -176,7 +207,13 @@ class DriverGuidanceState {
     double? etaSeconds,
     double? signedLateralOffsetM,
     String? reason,
+    String? alertSeverity,
+    String? advisoryMessage,
+    DateTime? expiresAt,
+    DateTime? lastSyncAt,
+    Map<String, dynamic>? whyAdvisory,
     String? activeEmergencyId,
+    String? activeEmergencyType,
     String? activeAlertId,
     bool? acknowledged,
     double? lastAckRoundtripMs,
@@ -200,7 +237,13 @@ class DriverGuidanceState {
       etaSeconds: etaSeconds ?? this.etaSeconds,
       signedLateralOffsetM: signedLateralOffsetM ?? this.signedLateralOffsetM,
       reason: reason ?? this.reason,
+      alertSeverity: alertSeverity ?? this.alertSeverity,
+      advisoryMessage: advisoryMessage ?? this.advisoryMessage,
+      expiresAt: clearEmergency ? null : (expiresAt ?? this.expiresAt),
+      lastSyncAt: lastSyncAt ?? this.lastSyncAt,
+      whyAdvisory: clearEmergency ? const {} : (whyAdvisory ?? this.whyAdvisory),
       activeEmergencyId: clearEmergency ? null : (activeEmergencyId ?? this.activeEmergencyId),
+      activeEmergencyType: clearEmergency ? null : (activeEmergencyType ?? this.activeEmergencyType),
       activeAlertId: clearEmergency ? null : (activeAlertId ?? this.activeAlertId),
       acknowledged: clearEmergency ? false : (acknowledged ?? this.acknowledged),
       lastAckRoundtripMs: clearEmergency ? null : (lastAckRoundtripMs ?? this.lastAckRoundtripMs),

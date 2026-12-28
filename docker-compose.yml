@@ -1,0 +1,51 @@
+services:
+  mongodb:
+    image: mongo:7.0
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-elms_admin}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASS:-change_me_in_prod}
+      MONGO_INITDB_DATABASE: ${DATABASE_NAME:-elms_database}
+    volumes:
+      - elms_mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    environment:
+      MONGODB_URI: mongodb://${MONGO_ROOT_USER:-elms_admin}:${MONGO_ROOT_PASS:-change_me_in_prod}@mongodb:27017/${DATABASE_NAME:-elms_database}?authSource=admin
+      DATABASE_NAME: ${DATABASE_NAME:-elms_database}
+      AUTH_REQUIRED: ${AUTH_REQUIRED:-true}
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-replace_with_32_char_random_secret}
+      ENABLE_FCM: ${ENABLE_FCM:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://elms.example.org}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend/exports:/app/backend/exports
+      - ./backend/logs:/app/backend/logs
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/certs:/etc/nginx/certs:ro
+
+volumes:
+  elms_mongo_data:

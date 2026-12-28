@@ -1,218 +1,210 @@
 import 'package:flutter/material.dart';
 
 import '../models/driver_models.dart';
+import '../services/driver_ws_service.dart';
 import '../theme/driver_hud_theme.dart';
+import 'elms_components.dart';
 import 'lane_guidance_painter.dart';
 
-class ActionBanner extends StatefulWidget {
+class ActionBanner extends StatelessWidget {
   const ActionBanner({
     super.key,
     required this.state,
     required this.busy,
     required this.onAcknowledge,
+    required this.languageCode,
+    required this.wsStatus,
+    this.reducedMotion = false,
   });
 
   final DriverGuidanceState state;
   final bool busy;
   final VoidCallback onAcknowledge;
-
-  @override
-  State<ActionBanner> createState() => _ActionBannerState();
-}
-
-class _ActionBannerState extends State<ActionBanner>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 850),
-  );
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.state.isUrgentAction) _pulse.repeat(reverse: true);
-  }
-
-  @override
-  void didUpdateWidget(covariant ActionBanner oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.state.isUrgentAction && !_pulse.isAnimating) {
-      _pulse.repeat(reverse: true);
-    } else if (!widget.state.isUrgentAction && _pulse.isAnimating) {
-      _pulse.stop();
-      _pulse.reset();
-    }
-  }
-
-  @override
-  void dispose() {
-    _pulse.dispose();
-    super.dispose();
-  }
+  final String languageCode;
+  final DriverWsStatus wsStatus;
+  final bool reducedMotion;
 
   @override
   Widget build(BuildContext context) {
-    final action = widget.state.assignedAction;
-    final Color accent;
-    final String headline;
-    final IconData icon;
+    final p = DriverPalette.of(context);
+    final action = state.assignedAction;
+    final dataFresh = wsStatus == DriverWsStatus.connected && state.isDataFresh;
 
-    switch (action) {
-      case 'NO_ALERT':
-        accent = DriverHudColors.emerald;
-        headline = 'PATH CLEAR — MONITORING TRAFFIC';
-        icon = Icons.check_circle_outline;
-      case 'STAY_IN_LANE':
-        accent = DriverHudColors.amber;
-        headline = 'HOLD LANE — EMERGENCY PASSING ADJACENT';
-        icon = Icons.arrow_upward_rounded;
-      case 'MOVE_LEFT_WHEN_SAFE':
-        accent = DriverHudColors.crimson;
-        headline = 'MOVE LEFT WHEN SAFE';
-        icon = Icons.arrow_back_rounded;
-      case 'MOVE_RIGHT_WHEN_SAFE':
-        accent = DriverHudColors.crimson;
-        headline = 'MOVE RIGHT WHEN SAFE';
-        icon = Icons.arrow_forward_rounded;
-      case 'GENERAL_WARNING':
-        accent = DriverHudColors.crimson;
-        headline = 'EMERGENCY NEARBY — CHECK LANE';
-        icon = Icons.warning_amber_rounded;
-      default:
-        accent = DriverHudColors.crimson;
-        headline = 'SLOW DOWN & KEEP CLEAR';
-        icon = Icons.pan_tool_outlined;
+    final Color accent;
+    final Color containerBg;
+    final IconData icon;
+    final String safetyQual;
+
+    if (action == 'NO_ALERT') {
+      if (state.alertSeverity == 'CLEARED' || state.alertSeverity == 'PASSED') {
+        accent = p.emerald;
+        containerBg = p.softMint;
+        icon = Icons.check_circle_outline_rounded;
+        safetyQual = 'Verify surrounding traffic before resuming normal speed.';
+      } else if (!dataFresh) {
+        accent = p.amber;
+        containerBg = p.amberContainer;
+        icon = Icons.cloud_off_rounded;
+        safetyQual = 'Live monitoring paused or reconnecting — watch road directly.';
+      } else {
+        accent = p.emerald;
+        containerBg = p.softMint;
+        icon = Icons.verified_user_outlined;
+        safetyQual = 'Monitoring active corridor advisories.';
+      }
+    } else if (action == 'STAY_IN_LANE') {
+      accent = p.amber;
+      containerBg = p.amberContainer;
+      icon = Icons.arrow_upward_rounded;
+      safetyQual = 'Advisory only · Check mirrors before any maneuver.';
+    } else if (state.alertSeverity == 'CRITICAL' || action == 'SLOW_DOWN_AND_KEEP_CLEAR') {
+      accent = p.red;
+      containerBg = p.redContainer;
+      icon = Icons.pan_tool_outlined;
+      safetyQual = 'Advisory only · Yield only when road & mirrors are clear.';
+    } else if (state.alertSeverity == 'URGENT') {
+      accent = p.orange;
+      containerBg = p.orangeContainer;
+      icon = action == 'MOVE_LEFT_WHEN_SAFE'
+          ? Icons.arrow_back_rounded
+          : (action == 'MOVE_RIGHT_WHEN_SAFE'
+              ? Icons.arrow_forward_rounded
+              : Icons.warning_amber_rounded);
+      safetyQual = 'Advisory only · Follow local traffic laws.';
+    } else {
+      accent = p.amber;
+      containerBg = p.amberContainer;
+      icon = Icons.warning_amber_rounded;
+      safetyQual = 'Advisory only · Check surroundings safely.';
     }
 
-    return AnimatedBuilder(
-      animation: _pulse,
-      builder: (context, _) {
-        final bgAlpha = widget.state.isUrgentAction ? (0.14 + 0.12 * _pulse.value) : 0.12;
-        return Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: accent.withValues(alpha: bgAlpha),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: accent.withValues(alpha: 0.75), width: 1.5),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+    // Headline renders immediately without animation delay
+    final headline = ElmsLocalizedPhrases.headline(
+      lang: languageCode,
+      action: action,
+      severity: state.alertSeverity,
+      dataFresh: dataFresh,
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: containerBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withValues(alpha: 0.7), width: 1.6),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  LaneGuidanceWidget(
-                    action: action,
-                    signedLateralOffsetM: widget.state.signedLateralOffsetM,
-                    width: 88,
-                    height: 82,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              LaneGuidanceWidget(
+                action: action,
+                signedLateralOffsetM: state.signedLateralOffsetM,
+                width: 84,
+                height: 78,
+                reducedMotion: reducedMotion,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
-                        Row(
-                          children: [
-                            Icon(icon, color: accent, size: 20),
-                            const SizedBox(width: 6),
-                            if (widget.state.activeEmergencyId != null)
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: DriverHudColors.background,
-                                  borderRadius: BorderRadius.circular(5),
-                                  border: Border.all(color: accent.withValues(alpha: 0.5)),
-                                ),
-                                child: Text(
-                                  widget.state.activeEmergencyId!,
-                                  style: TextStyle(
-                                    color: accent,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          headline,
-                          style: TextStyle(
-                            color: accent,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 0.4,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        if (widget.state.isActionable)
-                          Text(
-                            'DIST ${widget.state.distanceM.toStringAsFixed(0)} m  ·  ETA ${widget.state.etaSeconds.toStringAsFixed(1)} s',
-                            style: const TextStyle(
-                              color: DriverHudColors.textPrimary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
+                        Icon(icon, color: accent, size: 22),
+                        const SizedBox(width: 6),
+                        if (state.activeEmergencyId != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: p.surface,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: accent.withValues(alpha: 0.5)),
                             ),
-                          )
-                        else
-                          Text(
-                            widget.state.reason,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: DriverHudColors.textSecondary,
-                              fontSize: 11,
+                            child: Text(
+                              '${state.activeEmergencyId!}${state.activeEmergencyType != null ? ' · ${state.activeEmergencyType}' : ''}',
+                              style: TextStyle(
+                                color: accent,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
                             ),
                           ),
                       ],
                     ),
-                  ),
-                ],
-              ),
-              if (widget.state.isActionable) ...[
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  height: 44,
-                  child: ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor:
-                          widget.state.acknowledged ? DriverHudColors.emerald : accent,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
+                    const SizedBox(height: 6),
+                    Text(
+                      headline,
+                      style: TextStyle(
+                        color: p.textPrimary,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w900,
+                        height: 1.2,
                       ),
                     ),
-                    onPressed: (widget.busy || widget.state.acknowledged)
-                        ? null
-                        : widget.onAcknowledge,
-                    icon: Icon(
-                      widget.state.acknowledged
-                          ? Icons.verified
-                          : Icons.touch_app_outlined,
-                      size: 18,
-                    ),
-                    label: Text(
-                      widget.state.acknowledged
-                          ? (widget.state.lastAckRoundtripMs != null
-                              ? 'ACKNOWLEDGED (${widget.state.lastAckRoundtripMs!.toStringAsFixed(0)} ms)'
-                              : 'ACKNOWLEDGED')
-                          : 'ACKNOWLEDGE & CLEAR LANE',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.8,
+                    const SizedBox(height: 4),
+                    if (state.isActionable)
+                      Text(
+                        '~${state.distanceM.toStringAsFixed(0)} m  ·  ETA ${state.etaSeconds > 0 ? '${state.etaSeconds.toStringAsFixed(0)} s' : '--'}',
+                        style: TextStyle(
+                          color: accent,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
+                    const SizedBox(height: 2),
+                    Text(
+                      safetyQual,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: p.textSecondary, fontSize: 11.5),
                     ),
-                  ),
+                  ],
                 ),
-              ],
+              ),
             ],
           ),
-        );
-      },
+          if (state.isActionable) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: state.acknowledged ? p.emerald : accent,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: (busy || state.acknowledged) ? null : onAcknowledge,
+                icon: Icon(
+                  state.acknowledged ? Icons.verified_rounded : Icons.check_circle_outline_rounded,
+                  size: 19,
+                ),
+                label: Text(
+                  state.acknowledged
+                      ? (state.lastAckRoundtripMs != null
+                          ? 'ADVISORY ACKNOWLEDGED (${state.lastAckRoundtripMs!.toStringAsFixed(0)} ms)'
+                          : 'ADVISORY ACKNOWLEDGED')
+                      : 'ACKNOWLEDGE ADVISORY (WHEN SAFE)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

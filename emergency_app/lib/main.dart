@@ -59,11 +59,16 @@ class _ElmsEmergencyAppState extends State<ElmsEmergencyApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'ELMS Command HUD',
-      debugShowCheckedModeBanner: false,
-      theme: buildEmergencyHudTheme(),
-      home: EmergencyDashboardScreen(controller: _controller),
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'ELMS Command',
+          debugShowCheckedModeBanner: false,
+          theme: buildEmergencyHudTheme(lowLight: _controller.lowLightTheme),
+          home: EmergencyDashboardScreen(controller: _controller),
+        );
+      },
     );
   }
 }

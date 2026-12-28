@@ -1,17 +1,17 @@
-# ELMS Driver Co-Pilot App (`V102`)
+# ELMS DRIVE — Driver Advisory Co-Pilot (`driver_app`)
 
-Standalone Flutter driver safety application for surrounding vehicles.
+Standalone Flutter driver safety co-pilot for participating road users.
 
-## Features
+> **Advisory Notice:** ELMS DRIVE is an advisory awareness aid only. It cannot detect non-participating vehicles or verify whether an adjacent lane is physically clear. Drivers must always obey local traffic laws and check mirrors directly.
 
-- Distraction-free 3-state automotive safety HUD (`NO_ALERT` Emerald, `STAY_IN_LANE` Amber, Urgent Maneuvers Pulsing Crimson).
-- Custom `LaneGuidancePainter` 2-lane maneuver visualizer with animated directional arrows.
-- Dark-tinted OpenStreetMap (`flutter_map`) displaying driver location, approaching emergency vehicle, predicted path, and active 7m emergency corridor.
-- Prominent `ACKNOWLEDGE & CLEAR LANE` button recording server acknowledgement round-trip latency (`ack_roundtrip_ms`).
-- Real-time `ObstructionGauge` (`0%–100%` synced from backend `S_obs`), `Speed (km/h)`, and `Target Action` telemetry cards.
-- `Live GPS` (`geolocator`) and `Share Location` switches (supporting the 400m `GENERAL_WARNING` privacy fallback).
-- Spoken instructions (`flutter_tts`) and haptic vibration patterns (`vibration`) triggered only on action change.
-- Clean `PushNotificationService` interface with `// TODO: FIREBASE_FCM_HOOK`.
+## Key Capabilities
+
+- **Anonymous Consent & Registration:** Requires only an anonymous vehicle/session ID (never phone number, email, or personal documents) backed by `POST /api/auth/session`, `POST /api/vehicles/register`, and `POST /api/vehicles/{id}/consent` (with complete data withdrawal).
+- **Calm Day / Low-Light Design & Movement-Aware Drive Mode:** Warm Ivory/Porcelain/Sage day theme and subdued Low-Light Olive theme. Above `8 km/h`, hides charts and parked controls to keep only the dominant `ActionBanner` visible at a glance.
+- **Freshness, Expiry & Server-Authoritative Resolution:** Shows `"No active advisory"` only when WebSocket/sync data is fresh (`<= 30 s`); displays `"Connection unavailable"` when disconnected, auto-expires stale alerts, and transitions immediately to `"Emergency advisory ended"` on `CORRIDOR_CLEARED` / `MISSION_STOPPED`.
+- **Severity & Localization (EN / TE / TA):** Separates severity (`CRITICAL`, `URGENT`, `WARNING`, `CLEARED`, `EXPIRED`) from server actions and speaks/displays reviewed phrases in **English**, **Telugu**, and **Tamil** (`flutter_tts` + `vibration`).
+- **Device Receipt & Safe Acknowledgement:** Confirms actual UI display via `POST /api/alerts/{id}/receipt` and records optional acknowledgement via `POST /api/alerts/{id}/acknowledge` (explicitly labeled as advisory acknowledgement, never physical lane clearance).
+- **Parked Diagnostics:** Alert history with `"Why this advisory?"` factor breakdown, voice/haptic test preview, language selection, and consent withdrawal.
 
 ## Setup & Verification
 
@@ -20,5 +20,5 @@ cd driver_app
 flutter pub get
 flutter analyze
 flutter test
-flutter run
+flutter build apk --debug
 ```

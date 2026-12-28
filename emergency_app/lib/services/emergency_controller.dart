@@ -20,8 +20,11 @@ class EmergencyController extends ChangeNotifier {
 
   static const String _prefHostKey = 'elms_backend_host';
   static const String _prefMapLayerKey = 'elms_map_layer';
+  static const String _prefLowLightKey = 'elms_low_light_theme';
+  static const String _prefReducedMotionKey = 'elms_reduced_motion';
+  static const String _prefVehicleIdKey = 'elms_emergency_vehicle_id';
   static const String defaultHost = '10.0.2.2:8000';
-  static const String appVersion = 'v2.0.0';
+  static const String appVersion = 'v2.1.0';
 
   final EmergencyApiClient _api;
   final EmergencyWsService _ws;
@@ -35,11 +38,20 @@ class EmergencyController extends ChangeNotifier {
   String _backendHost = defaultHost;
   String get backendHost => _backendHost;
 
+  bool _lowLightTheme = false;
+  bool get lowLightTheme => _lowLightTheme;
+
+  bool _reducedMotion = false;
+  bool get reducedMotion => _reducedMotion;
+
   WsConnectionStatus _wsStatus = WsConnectionStatus.disconnected;
   WsConnectionStatus get wsStatus => _wsStatus;
 
   int? _wsLatencyMs;
   int? get wsLatencyMs => _wsLatencyMs;
+
+  HealthCheckResult? _lastHealthCheck;
+  HealthCheckResult? get lastHealthCheck => _lastHealthCheck;
 
   EmergencyType _emergencyType = EmergencyType.ambulance;
   EmergencyType get emergencyType => _emergencyType;
@@ -62,7 +74,15 @@ class EmergencyController extends ChangeNotifier {
   CorridorState _corridor = CorridorState.initial();
   CorridorState get corridor => _corridor;
 
-  // Extended operational state
+  RoutePreviewModel? _routePreview;
+  RoutePreviewModel? get routePreview => _routePreview;
+
+  MissionReportModel? _lastCompletedReport;
+  MissionReportModel? get lastCompletedReport => _lastCompletedReport;
+
+  final List<TimelineEventEntry> _timeline = [];
+  List<TimelineEventEntry> get timeline => List.unmodifiable(_timeline);
+
   DateTime? _missionStartedAt;
   DateTime? get missionStartedAt => _missionStartedAt;
   Duration get missionElapsed =>
@@ -111,7 +131,7 @@ class EmergencyController extends ChangeNotifier {
     return null;
   }
 
-  MapLayerStyle _mapLayer = MapLayerStyle.tacticalDark;
+  MapLayerStyle _mapLayer = MapLayerStyle.standardOsm;
   MapLayerStyle get mapLayer => _mapLayer;
 
   bool _deckExpanded = true;
@@ -129,9 +149,21 @@ class EmergencyController extends ChangeNotifier {
     };
   }
 
+  bool get isDataStale {
+    if (!_corridor.active || _lastCorridorUpdateAt == null) return false;
+    return DateTime.now().difference(_lastCorridorUpdateAt!).inSeconds > 15;
+  }
+
   Future<void> initialize() async {
     final prefs = await SharedPreferences.getInstance();
     _backendHost = prefs.getString(_prefHostKey) ?? defaultHost;
+    _lowLightTheme = prefs.getBool(_prefLowLightKey) ?? false;
+    _reducedMotion = prefs.getBool(_prefReducedMotionKey) ?? false;
+    final savedVid = prefs.getString(_prefVehicleIdKey);
+    if (savedVid != null && savedVid.isNotEmpty) {
+      _corridor = _corridor.copyWith(emergencyId: savedVid);
+    }
+
     final layerName = prefs.getString(_prefMapLayerKey);
     if (layerName != null) {
       for (final l in MapLayerStyle.values) {
@@ -152,13 +184,49 @@ class EmergencyController extends ChangeNotifier {
     });
     _wsEventsSub = _ws.events.listen(_handleWsEvent);
 
-    _ws.connect(_backendHost, vehicleId: _corridor.emergencyId);
+    await refreshReadiness();
+    final token = await _api.createAuthSession(
+      host: _backendHost,
+      subjectId: _corridor.emergencyId,
+    );
+    _ws.connect(_backendHost, vehicleId: _corridor.emergencyId, authToken: token);
+    notifyListeners();
+  }
+
+  Future<void> refreshReadiness() async {
     await refreshGpsStatus();
+    _lastHealthCheck = await _api.testHealth(_backendHost);
     notifyListeners();
   }
 
   Future<void> refreshGpsStatus() async {
     _gpsStatus = await _location.checkStatus();
+    notifyListeners();
+  }
+
+  Future<void> setThemeLowLight(bool value) async {
+    _lowLightTheme = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefLowLightKey, value);
+  }
+
+  Future<void> setReducedMotion(bool value) async {
+    _reducedMotion = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefReducedMotionKey, value);
+  }
+
+  Future<void> setUnitVehicleId(String rawId) async {
+    if (_corridor.active) return;
+    final clean = rawId.trim().toUpperCase();
+    if (clean.length < 2) return;
+    _corridor = _corridor.copyWith(emergencyId: clean);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefVehicleIdKey, clean);
+    final token = await _api.createAuthSession(host: _backendHost, subjectId: clean);
+    _ws.connect(_backendHost, vehicleId: clean, authToken: token);
     notifyListeners();
   }
 
@@ -185,6 +253,27 @@ class EmergencyController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> selectDestination(LatLng? destination) async {
+    if (destination == null) {
+      _corridor = _corridor.copyWith(clearDestination: true);
+      _routePreview = null;
+      notifyListeners();
+      return;
+    }
+    _corridor = _corridor.copyWith(destination: destination);
+    notifyListeners();
+    try {
+      _routePreview = await _api.fetchRoutePreview(
+        host: _backendHost,
+        originLat: _corridor.emergencyLocation.latitude,
+        originLon: _corridor.emergencyLocation.longitude,
+        destLat: destination.latitude,
+        destLon: destination.longitude,
+      );
+      notifyListeners();
+    } catch (_) {}
+  }
+
   Future<void> updateBackendHost(String rawHost) async {
     final normalized = normalizeHost(rawHost);
     if (normalized == null) {
@@ -193,7 +282,12 @@ class EmergencyController extends ChangeNotifier {
     _backendHost = normalized;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefHostKey, normalized);
-    _ws.connect(_backendHost, vehicleId: _corridor.emergencyId);
+    final token = await _api.createAuthSession(
+      host: _backendHost,
+      subjectId: _corridor.emergencyId,
+    );
+    _ws.connect(_backendHost, vehicleId: _corridor.emergencyId, authToken: token);
+    await refreshReadiness();
     notifyListeners();
   }
 
@@ -234,9 +328,31 @@ class EmergencyController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> startMissionWithType(EmergencyType type) async {
+  void _addTimeline(String title, String detail, String category) {
+    _timeline.insert(
+      0,
+      TimelineEventEntry(
+        timestamp: DateTime.now(),
+        title: title,
+        detail: detail,
+        category: category,
+      ),
+    );
+    if (_timeline.length > 60) {
+      _timeline.removeRange(60, _timeline.length);
+    }
+  }
+
+  Future<void> startMissionWithType(
+    EmergencyType type, {
+    bool simulationMode = false,
+  }) async {
     _emergencyType = type;
-    await startMission();
+    if (simulationMode) {
+      await toggleSimulation(true);
+    } else {
+      await startMission();
+    }
   }
 
   Future<void> startMission() async {
@@ -244,9 +360,11 @@ class EmergencyController extends ChangeNotifier {
     _busy = true;
     _errorMessage = null;
     _missionEndedRecently = false;
+    _lastCompletedReport = null;
     notifyListeners();
 
     try {
+      await _api.createAuthSession(host: _backendHost, subjectId: _corridor.emergencyId);
       var lat = _corridor.emergencyLocation.latitude;
       var lon = _corridor.emergencyLocation.longitude;
       var heading = _corridor.heading;
@@ -275,8 +393,16 @@ class EmergencyController extends ChangeNotifier {
         longitude: lon,
         heading: heading,
         speedKmh: speed,
+        gpsAccuracyM: _gpsAccuracyM,
+        destinationLat: _corridor.destination?.latitude,
+        destinationLon: _corridor.destination?.longitude,
       );
       _startMissionClock();
+      _addTimeline(
+        'Mission Activated',
+        '${_corridor.emergencyId} (${_emergencyType.apiValue}) live corridor started',
+        'MISSION',
+      );
       _applyCorridorResponse(resp['corridor'] as Map<String, dynamic>?, active: true);
     } catch (e) {
       _errorMessage = 'Failed to start mission: $e';
@@ -286,12 +412,13 @@ class EmergencyController extends ChangeNotifier {
     }
   }
 
-  Future<void> stopMission() async {
-    if (_busy) return;
+  Future<MissionReportModel?> stopMission() async {
+    if (_busy) return null;
     _busy = true;
     _errorMessage = null;
     notifyListeners();
 
+    MissionReportModel? report;
     try {
       if (_simEnabled) {
         await _api.stopSimulation(host: _backendHost);
@@ -302,6 +429,16 @@ class EmergencyController extends ChangeNotifier {
         host: _backendHost,
         emergencyId: _corridor.emergencyId,
       );
+      report = await _api.fetchMissionReport(
+        host: _backendHost,
+        emergencyId: _corridor.emergencyId,
+      );
+      _lastCompletedReport = report;
+      _addTimeline(
+        'Mission Stopped',
+        '${_corridor.emergencyId} corridor cleared & report generated',
+        'MISSION',
+      );
       _handleMissionStoppedState();
     } catch (e) {
       _errorMessage = 'Failed to stop mission: $e';
@@ -309,6 +446,7 @@ class EmergencyController extends ChangeNotifier {
       _busy = false;
       notifyListeners();
     }
+    return report;
   }
 
   Future<void> toggleRealGps(bool enabled) async {
@@ -327,6 +465,7 @@ class EmergencyController extends ChangeNotifier {
             emergencyLocation: LatLng(pos.latitude, pos.longitude),
             heading: pos.heading,
             speedKmh: pos.speedKmh,
+            gpsUncertaintyM: pos.accuracyM,
           );
           await refreshGpsStatus();
           notifyListeners();
@@ -340,6 +479,9 @@ class EmergencyController extends ChangeNotifier {
                 longitude: pos.longitude,
                 heading: pos.heading,
                 speedKmh: pos.speedKmh,
+                gpsAccuracyM: pos.accuracyM,
+                destinationLat: _corridor.destination?.latitude,
+                destinationLon: _corridor.destination?.longitude,
               );
             } catch (e) {
               _errorMessage = 'GPS update sync failed: $e';
@@ -371,6 +513,7 @@ class EmergencyController extends ChangeNotifier {
 
     try {
       if (enabled) {
+        await _api.createAuthSession(host: _backendHost, subjectId: _corridor.emergencyId);
         if (_realGpsEnabled) {
           await _location.stopTracking();
           _realGpsEnabled = false;
@@ -393,6 +536,11 @@ class EmergencyController extends ChangeNotifier {
         _simEnabled = true;
         _simPaused = false;
         _startMissionClock();
+        _addTimeline(
+          'Research Simulation Started',
+          '4-vehicle deterministic scenario active for ${_corridor.emergencyId}',
+          'SIMULATION',
+        );
         _applyCorridorResponse(resp['corridor'] as Map<String, dynamic>?, active: true);
         final initialEvals = resp['initial_evaluation'] as List<dynamic>? ?? [];
         if (initialEvals.isNotEmpty) {
@@ -405,6 +553,7 @@ class EmergencyController extends ChangeNotifier {
         await _api.stopSimulation(host: _backendHost);
         _simEnabled = false;
         _simPaused = false;
+        _addTimeline('Simulation Stopped', 'Synthetic vehicles cleaned up', 'SIMULATION');
         _handleMissionStoppedState();
       }
     } catch (e) {
@@ -497,6 +646,12 @@ class EmergencyController extends ChangeNotifier {
       final vid = msg['vehicle_id'] as String?;
       if (vid != null && vid.isNotEmpty) {
         _acknowledgedVehicleIds.add(vid);
+        final rtt = (payload['ack_roundtrip_ms'] as num?)?.toDouble();
+        _addTimeline(
+          'Advisory Acknowledged ($vid)',
+          'Receipt confirmed${rtt != null ? ' in ${rtt.toStringAsFixed(0)} ms' : ''}',
+          'ACK',
+        );
         notifyListeners();
       }
     } else if (event == 'MISSION_STOPPED' || event == 'SIMULATION_STOPPED') {
@@ -531,6 +686,7 @@ class EmergencyController extends ChangeNotifier {
     final lon = (smoothed?['longitude'] as num?)?.toDouble() ?? _corridor.emergencyLocation.longitude;
     final heading = (corridorJson['effective_heading'] as num?)?.toDouble() ?? _corridor.heading;
     final speedKmh = (corridorJson['speed_kmh'] as num?)?.toDouble() ?? _corridor.speedKmh;
+    final uncert = (corridorJson['gps_uncertainty_m'] as num?)?.toDouble();
 
     final rawWps = corridorJson['waypoints'] as List<dynamic>? ?? [];
     final waypoints = rawWps
@@ -551,6 +707,7 @@ class EmergencyController extends ChangeNotifier {
       instructedCount: instructedCount,
       calcTimeMs: calcTimeMs,
       alertReductionPct: alertReductionPct,
+      gpsUncertaintyM: uncert,
     );
   }
 
