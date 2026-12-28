@@ -90,7 +90,13 @@ class EmergencyService:
         mode_filter = {"is_simulated": True} if req.is_simulated else {"is_simulated": {"$ne": True}}
         await db.vehicles.update_many(
             mode_filter,
-            {"$set": {"last_dispatched_action": ActionType.NO_ALERT.value, "updated_at": now}},
+            {"$set": {
+                "last_dispatched_action": ActionType.NO_ALERT.value,
+                "guidance_emergency_id": None,
+                "guidance_valid_until": None,
+                "guidance_alert_id": None,
+                "updated_at": now,
+            }},
         )
 
         start_event = ws_manager.build_event(

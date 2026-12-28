@@ -1,6 +1,6 @@
 """UTC time helpers and high-resolution latency measurement utilities."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 
 def utc_now() -> datetime:
@@ -16,6 +16,29 @@ def utc_iso(dt: datetime | None = None) -> str:
     else:
         target = target.astimezone(timezone.utc)
     return target.isoformat().replace("+00:00", "Z")
+
+
+def parse_utc(value: object) -> datetime | None:
+    """Parse persisted UTC time, failing closed for missing or malformed values."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def guidance_expiry(vehicle: dict, emergency_observed_at: str) -> datetime | None:
+    """Deadline based on the older of the two GPS observations."""
+    from app.config import get_settings
+
+    receipt = parse_utc(vehicle.get("last_seen"))
+    observed = parse_utc(vehicle.get("location_observed_at", vehicle.get("last_seen")))
+    emergency = parse_utc(emergency_observed_at)
+    if receipt is None or observed is None or emergency is None:
+        return None
+    return min(receipt, observed, emergency) + timedelta(seconds=get_settings().GPS_MAX_TELEMETRY_AGE_SEC)
 
 
 def accepted_telemetry_time(client_timestamp: str | None, received_at: datetime) -> datetime:

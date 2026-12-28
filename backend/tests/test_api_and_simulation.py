@@ -325,6 +325,8 @@ async def test_fcm_token_endpoint_and_high_priority_dispatch_metrics(isolated_db
             dispatched = sent_messages[0]
             assert dispatched.token == "refreshed-fcm-token-xyz"
             assert dispatched.android.priority == "high"
+            assert 0 < dispatched.android.ttl.total_seconds() <= 15
+            assert dispatched.data["guidance_valid_until"].endswith("Z")
             assert dispatched.android.notification.channel_id == "elms_critical_alerts"
             assert dispatched.data["emergency_id"] == "AMB001"
             assert dispatched.data["action"] in {"MOVE_LEFT_WHEN_SAFE", "MOVE_RIGHT_WHEN_SAFE"}
@@ -514,3 +516,69 @@ async def test_recent_receipt_does_not_hide_stale_observation(isolated_db):
         })
         nearby = client.get("/api/vehicles/nearby", params={"latitude": 12.9716, "longitude": 77.5946})
         assert nearby.json()["count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_alert_expiry_keeps_history_and_reissues_after_fresh_evaluation(isolated_db):
+    from datetime import timedelta
+    from app.utils.time_utils import utc_iso, utc_now
+
+    with TestClient(app) as client:
+        lat, lon = destination_point(12.9716, 77.5946, 90.0, 120.0)
+        lat, lon = destination_point(lat, lon, 0.0, 1.0)
+        driver = {"latitude": lat, "longitude": lon, "heading": 90.0, "speed_kmh": 30.0}
+        mission = {"latitude": 12.9716, "longitude": 77.5946, "heading": 90.0, "speed_kmh": 54.0}
+        assert client.post("/api/vehicles/register", json={"vehicle_id": "EXPIRY", **driver}).status_code == 200
+        assert client.post("/api/emergency/start", json={"emergency_id": "EXPIRY_MISSION", **mission}).status_code == 200
+        first = client.get("/api/alerts/EXPIRY").json()
+        assert first["current_action"] == "MOVE_LEFT_WHEN_SAFE"
+        assert first["guidance_status"] == "ACTIVE"
+        assert first["active_alert"] is not None
+        first_id = first["active_alert"]["alert_id"]
+        assert client.post("/api/alerts/EXPIRY/acknowledge", json={"alert_id": first_id}).status_code == 200
+        acknowledged = client.get("/api/alerts/EXPIRY").json()
+        assert acknowledged["guidance_status"] == "ACTIVE"
+        assert acknowledged["active_alert"]["acknowledged"] is True
+        await isolated_db.db.vehicles.update_one({"vehicle_id": "EXPIRY"}, {
+            "$set": {"guidance_valid_until": utc_iso(utc_now() - timedelta(seconds=1))},
+        })
+        expired = client.get("/api/alerts/EXPIRY").json()
+        assert expired["current_action"] == "NO_ALERT"
+        assert expired["guidance_status"] == "STALE"
+        assert expired["active_alert"] is None
+        assert expired["history"][0]["alert_id"] == first_id
+        # Expired guidance must not suppress an otherwise identical fresh alert.
+        assert client.post("/api/vehicles/EXPIRY/location", json=driver).status_code == 200
+        update = client.post("/api/emergency/EXPIRY_MISSION/update", json=mission)
+        assert update.status_code == 200
+        assert len(update.json()["dispatched_alerts"]) == 1
+        fresh = client.get("/api/alerts/EXPIRY").json()
+        assert fresh["guidance_status"] == "ACTIVE"
+        assert fresh["active_alert"]["alert_id"] != first_id
+        assert client.post("/api/emergency/stop", json={"emergency_id": "EXPIRY_MISSION"}).status_code == 200
+        stopped = client.get("/api/alerts/EXPIRY").json()
+        assert stopped["current_action"] == "NO_ALERT"
+        assert stopped["active_alert"] is None
+        assert len(stopped["history"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_guidance_deadline_is_bounded_by_older_gps_observation(isolated_db):
+    from datetime import timedelta
+    from app.utils.time_utils import parse_utc, utc_iso, utc_now
+    with TestClient(app) as client:
+        lat, lon = destination_point(12.9716, 77.5946, 90.0, 120.0)
+        origin = {"latitude": 12.9716, "longitude": 77.5946, "heading": 90.0, "speed_kmh": 54.0}
+        older_gps = utc_now() - timedelta(seconds=8)
+        driver = {"latitude": lat, "longitude": lon, "heading": 90.0, "speed_kmh": 30.0}
+        assert client.post("/api/vehicles/register", json={
+            "vehicle_id": "DEADLINE", **driver, "client_timestamp": utc_iso(older_gps),
+        }).status_code == 200
+        assert client.post("/api/emergency/start", json={"emergency_id": "DEADLINE_MISSION", **origin}).status_code == 200
+        current = client.get("/api/alerts/DEADLINE").json()
+        assert current["guidance_status"] == "ACTIVE"
+        expected = older_gps + timedelta(seconds=15)
+        assert parse_utc(current["guidance_valid_until"]) == expected
+        # Identical fresh emergency updates cannot extend old driver observation's validity.
+        assert client.post("/api/emergency/DEADLINE_MISSION/update", json=origin).status_code == 200
+        assert parse_utc(client.get("/api/alerts/DEADLINE").json()["guidance_valid_until"]) == expected
