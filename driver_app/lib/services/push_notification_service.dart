@@ -7,6 +7,22 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import 'audio_haptic_service.dart';
 
+/// Reject missing, malformed or expired deadlines before playing any advisory.
+DateTime? parseGuidanceDeadline(Object? raw, {DateTime? now}) {
+  if (raw is! String) return null;
+  final deadline = DateTime.tryParse(raw);
+  final current = (now ?? DateTime.now()).toUtc();
+  if (deadline == null || !deadline.isUtc || !deadline.isAfter(current)) {
+    return null;
+  }
+  // Fail closed on implausible clock skew. The backend default is 15 seconds;
+  // this client-side cap is an additional conservative safeguard.
+  if (deadline.difference(current) > const Duration(seconds: 30)) {
+    return null;
+  }
+  return deadline;
+}
+
 const String elmsCriticalChannelId = 'elms_critical_alerts';
 const String elmsCriticalChannelName = 'ELMS Critical Corridor Alerts';
 
@@ -30,6 +46,8 @@ Future<void> elmsFirebaseBackgroundHandler(RemoteMessage message) async {
   }
 
   final data = message.data;
+  final deadline = parseGuidanceDeadline(data['guidance_valid_until']);
+  if (deadline == null) return;
   final action = data['action']?.toString() ?? 'NO_ALERT';
   final emergencyId = data['emergency_id']?.toString() ?? 'AMB001';
   final distM = data['distance_m']?.toString() ?? '--';
@@ -41,15 +59,18 @@ Future<void> elmsFirebaseBackgroundHandler(RemoteMessage message) async {
   );
   await plugin.initialize(initSettings);
   await plugin
-      .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+      .resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin
+      >()
       ?.createNotificationChannel(_elmsChannel);
 
-  if (action != 'NO_ALERT') {
+  if (action != 'NO_ALERT' && deadline.isAfter(DateTime.now().toUtc())) {
     await plugin.show(
       emergencyId.hashCode ^ action.hashCode,
-      message.notification?.title ?? 'ELMS $emergencyId: ${action.replaceAll('_', ' ')}',
+      message.notification?.title ??
+          'ELMS $emergencyId: ${action.replaceAll('_', ' ')}',
       message.notification?.body ?? 'Dist ${distM}m · ETA ${etaS}s',
-      const NotificationDetails(
+      NotificationDetails(
         android: AndroidNotificationDetails(
           elmsCriticalChannelId,
           elmsCriticalChannelName,
@@ -57,6 +78,11 @@ Future<void> elmsFirebaseBackgroundHandler(RemoteMessage message) async {
           priority: Priority.max,
           enableVibration: true,
           playSound: true,
+          timeoutAfter: deadline
+              .difference(DateTime.now().toUtc())
+              .inMilliseconds
+              .clamp(1, 2147483647)
+              .toInt(),
         ),
       ),
     );
@@ -77,6 +103,7 @@ abstract class PushNotificationService {
   Future<void> notify({
     required String title,
     required String body,
+    required DateTime validUntil,
   });
 
   void dispose();
@@ -89,7 +116,8 @@ class FcmPushNotificationService implements PushNotificationService {
   }) : _local = localNotifications ?? FlutterLocalNotificationsPlugin();
 
   final FlutterLocalNotificationsPlugin _local;
-  final StreamController<String> _tokenController = StreamController<String>.broadcast();
+  final StreamController<String> _tokenController =
+      StreamController<String>.broadcast();
   final StreamController<Map<String, dynamic>> _fgAlertsController =
       StreamController<Map<String, dynamic>>.broadcast();
   StreamSubscription<String>? _tokenRefreshSub;
@@ -105,7 +133,8 @@ class FcmPushNotificationService implements PushNotificationService {
   Stream<String> get tokenStream => _tokenController.stream;
 
   @override
-  Stream<Map<String, dynamic>> get foregroundAlerts => _fgAlertsController.stream;
+  Stream<Map<String, dynamic>> get foregroundAlerts =>
+      _fgAlertsController.stream;
 
   @override
   Future<void> initialize() async {
@@ -118,7 +147,9 @@ class FcmPushNotificationService implements PushNotificationService {
       );
       await _local.initialize(initSettings);
       final androidLocal = _local
-          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
       await androidLocal?.createNotificationChannel(_elmsChannel);
       await androidLocal?.requestNotificationsPermission();
     } catch (e) {
@@ -149,23 +180,17 @@ class FcmPushNotificationService implements PushNotificationService {
         _tokenController.add(newToken);
       });
 
-      _fgMessageSub = FirebaseMessaging.onMessage.listen((message) async {
+      _fgMessageSub = FirebaseMessaging.onMessage.listen((message) {
         final data = message.data;
-        final action = data['action']?.toString() ?? 'NO_ALERT';
-        final emergencyId = data['emergency_id']?.toString() ?? 'AMB001';
-        final distM = data['distance_m']?.toString() ?? '--';
-        final etaS = data['eta_s']?.toString() ?? '--';
-
-        if (action != 'NO_ALERT') {
-          await notify(
-            title: message.notification?.title ?? 'ELMS $emergencyId: ${action.replaceAll('_', ' ')}',
-            body: message.notification?.body ?? 'Dist ${distM}m · ETA ${etaS}s',
-          );
-          _fgAlertsController.add(Map<String, dynamic>.from(data));
-        }
+        if (parseGuidanceDeadline(data['guidance_valid_until']) == null) return;
+        if (data['action'] == 'NO_ALERT') return;
+        // Controller verifies the vehicle ID and deduplicates WS/FCM presentation.
+        _fgAlertsController.add(Map<String, dynamic>.from(data));
       });
     } catch (e) {
-      debugPrint('Firebase Messaging initialization skipped (check google-services.json): $e');
+      debugPrint(
+        'Firebase Messaging initialization skipped (check google-services.json): $e',
+      );
     }
   }
 
@@ -173,13 +198,18 @@ class FcmPushNotificationService implements PushNotificationService {
   Future<void> notify({
     required String title,
     required String body,
+    required DateTime validUntil,
   }) async {
+    final remaining = validUntil
+        .difference(DateTime.now().toUtc())
+        .inMilliseconds;
+    if (remaining <= 0) return;
     try {
       await _local.show(
         title.hashCode ^ body.hashCode,
         title,
         body,
-        const NotificationDetails(
+        NotificationDetails(
           android: AndroidNotificationDetails(
             elmsCriticalChannelId,
             elmsCriticalChannelName,
@@ -187,6 +217,7 @@ class FcmPushNotificationService implements PushNotificationService {
             priority: Priority.max,
             enableVibration: true,
             playSound: true,
+            timeoutAfter: remaining.clamp(1, 2147483647).toInt(),
           ),
         ),
       );
@@ -205,7 +236,8 @@ class FcmPushNotificationService implements PushNotificationService {
 }
 
 class WebSocketPushNotificationService implements PushNotificationService {
-  final StreamController<String> _tokenController = StreamController<String>.broadcast();
+  final StreamController<String> _tokenController =
+      StreamController<String>.broadcast();
   final StreamController<Map<String, dynamic>> _fgController =
       StreamController<Map<String, dynamic>>.broadcast();
 
@@ -225,6 +257,7 @@ class WebSocketPushNotificationService implements PushNotificationService {
   Future<void> notify({
     required String title,
     required String body,
+    required DateTime validUntil,
   }) async {}
 
   @override

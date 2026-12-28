@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,18 +11,18 @@ import 'driver_location_service.dart';
 import 'driver_ws_service.dart';
 import 'push_notification_service.dart';
 
-class DriverController extends ChangeNotifier {
+class DriverController extends ChangeNotifier with WidgetsBindingObserver {
   DriverController({
     DriverApiClient? apiClient,
     DriverWsService? wsService,
     DriverLocationService? locationService,
     AudioHapticService? audioHapticService,
     PushNotificationService? pushService,
-  })  : _api = apiClient ?? DriverApiClient(),
-        _ws = wsService ?? DriverWsService(),
-        _location = locationService ?? DriverLocationService(),
-        _audioHaptic = audioHapticService ?? AudioHapticService(),
-        _push = pushService ?? FcmPushNotificationService();
+  }) : _api = apiClient ?? DriverApiClient(),
+       _ws = wsService ?? DriverWsService(),
+       _location = locationService ?? DriverLocationService(),
+       _audioHaptic = audioHapticService ?? AudioHapticService(),
+       _push = pushService ?? FcmPushNotificationService();
 
   static const String _prefHostKey = 'elms_driver_backend_host';
   static const String _prefVehicleIdKey = 'elms_driver_vehicle_id';
@@ -72,8 +72,13 @@ class DriverController extends ChangeNotifier {
 
   String _lastSpokenAction = 'NO_ALERT';
   String? _lastAlertIdSpoken;
+  DateTime? _lastGuidanceEventAt;
+  DateTime? _guidanceDeadline;
+  Timer? _guidanceTimer;
+  DateTime? _lastGpsObservedAt;
 
   Future<void> initialize() async {
+    WidgetsBinding.instance.addObserver(this);
     final prefs = await SharedPreferences.getInstance();
     _backendHost = prefs.getString(_prefHostKey) ?? defaultHost;
     final savedVehicleId = prefs.getString(_prefVehicleIdKey) ?? 'V102';
@@ -104,17 +109,39 @@ class DriverController extends ChangeNotifier {
     });
     _fcmFgSub = _push.foregroundAlerts.listen((data) {
       final action = data['action']?.toString() ?? 'NO_ALERT';
+      final deadline = parseGuidanceDeadline(data['guidance_valid_until']);
+      if (deadline == null ||
+          data['vehicle_id'] != _state.vehicleId ||
+          !_state.registered) {
+        return;
+      }
       final alertId = data['alert_id']?.toString();
       if (action != 'NO_ALERT' &&
           (alertId != _lastAlertIdSpoken || action != _lastSpokenAction)) {
         _lastSpokenAction = action;
         _lastAlertIdSpoken = alertId;
         _audioHaptic.triggerForAction(action);
+        _push.notify(
+          title: "ELMS Alert (${data['emergency_id'] ?? 'nearby'})",
+          body: action.replaceAll('_', ' '),
+          validUntil: deadline,
+        );
       }
     });
 
     _wsStatusSub = _ws.statusStream.listen((status) {
       _wsStatus = status;
+      if (status != DriverWsStatus.connected) {
+        _invalidateGuidance(
+          'OFFLINE',
+          'Live connection unavailable. Follow road conditions.',
+        );
+      } else if (_state.guidanceStatus == 'OFFLINE') {
+        _invalidateGuidance(
+          'UNAVAILABLE',
+          'Connection restored. Waiting for fresh guidance.',
+        );
+      }
       notifyListeners();
     });
     _wsLatencySub = _ws.latencyStream.listen((ms) {
@@ -130,8 +157,14 @@ class DriverController extends ChangeNotifier {
   static String? normalizeHost(String input) {
     var trimmed = input.trim();
     if (trimmed.isEmpty) return null;
-    trimmed = trimmed.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
-    trimmed = trimmed.replaceFirst(RegExp(r'^wss?://', caseSensitive: false), '');
+    trimmed = trimmed.replaceFirst(
+      RegExp(r'^https?://', caseSensitive: false),
+      '',
+    );
+    trimmed = trimmed.replaceFirst(
+      RegExp(r'^wss?://', caseSensitive: false),
+      '',
+    );
     if (trimmed.endsWith('/')) {
       trimmed = trimmed.substring(0, trimmed.length - 1);
     }
@@ -159,6 +192,11 @@ class DriverController extends ChangeNotifier {
     if (normalized == null) {
       throw ArgumentError('Enter a valid host:port (e.g. 10.0.2.2:8000)');
     }
+    _invalidateGuidance(
+      "UNAVAILABLE",
+      "Waiting for fresh guidance from this server.",
+    );
+    _lastGuidanceEventAt = null;
     _backendHost = normalized;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefHostKey, normalized);
@@ -166,7 +204,10 @@ class DriverController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setAudioHapticSettings({required bool sound, required bool haptics}) async {
+  Future<void> setAudioHapticSettings({
+    required bool sound,
+    required bool haptics,
+  }) async {
     _audioHaptic.soundEnabled = sound;
     _audioHaptic.hapticsEnabled = haptics;
     final prefs = await SharedPreferences.getInstance();
@@ -200,6 +241,7 @@ class DriverController extends ChangeNotifier {
       var lon = _state.driverLocation.longitude;
       var heading = _state.heading;
       var speed = _state.speedKmh;
+      DateTime? observedAt;
 
       if (_liveGpsEnabled) {
         try {
@@ -209,6 +251,7 @@ class DriverController extends ChangeNotifier {
             lon = sample.longitude;
             heading = sample.heading;
             speed = sample.speedKmh;
+            observedAt = sample.observedAt;
           }
         } catch (_) {}
       }
@@ -222,6 +265,7 @@ class DriverController extends ChangeNotifier {
         speedKmh: speed,
         locationSharing: _state.locationSharing,
         fcmToken: _push.currentToken,
+        observedAt: observedAt,
       );
 
       final fcmToken = _push.currentToken;
@@ -235,6 +279,12 @@ class DriverController extends ChangeNotifier {
         } catch (_) {}
       }
 
+      _lastGpsObservedAt = observedAt;
+      _invalidateGuidance(
+        "UNAVAILABLE",
+        "Waiting for fresh guidance for this vehicle.",
+      );
+      _lastGuidanceEventAt = null;
       _state = _state.copyWith(
         vehicleId: vid,
         registered: true,
@@ -255,7 +305,10 @@ class DriverController extends ChangeNotifier {
 
   Future<void> syncAlertHistory() async {
     try {
-      final resp = await _api.fetchAlerts(host: _backendHost, vehicleId: _state.vehicleId);
+      final resp = await _api.fetchAlerts(
+        host: _backendHost,
+        vehicleId: _state.vehicleId,
+      );
       final rawList = resp['history'] as List<dynamic>? ?? [];
       final synced = rawList
           .whereType<Map<String, dynamic>>()
@@ -276,6 +329,7 @@ class DriverController extends ChangeNotifier {
       notifyListeners();
       await _location.startTracking(
         onPosition: (sample) async {
+          _lastGpsObservedAt = sample.observedAt;
           _state = _state.copyWith(
             driverLocation: LatLng(sample.latitude, sample.longitude),
             speedKmh: sample.speedKmh,
@@ -292,6 +346,7 @@ class DriverController extends ChangeNotifier {
                 heading: sample.heading,
                 speedKmh: sample.speedKmh,
                 locationSharing: _state.locationSharing,
+                observedAt: sample.observedAt,
               );
             } catch (e) {
               _errorMessage = 'Location sync failed: $e';
@@ -326,6 +381,7 @@ class DriverController extends ChangeNotifier {
         heading: _state.heading,
         speedKmh: _state.speedKmh,
         locationSharing: share,
+        observedAt: _lastGpsObservedAt,
       );
     } catch (e) {
       _errorMessage = 'Failed to update location sharing preference: $e';
@@ -334,7 +390,22 @@ class DriverController extends ChangeNotifier {
   }
 
   Future<void> acknowledgeCurrentAlert() async {
-    if (_busy || _state.acknowledged || !_state.isActionable) return;
+    if (_guidanceDeadline == null ||
+        !_guidanceDeadline!.isAfter(DateTime.now().toUtc())) {
+      _invalidateGuidance(
+        'STALE',
+        'Guidance expired. Check surroundings, not the old instruction.',
+      );
+      notifyListeners();
+      return;
+    }
+    if (_busy ||
+        _state.acknowledged ||
+        !_state.isActionable ||
+        _state.activeAlertId == null) {
+      return;
+    }
+    final submittedAlertId = _state.activeAlertId;
     _busy = true;
     _errorMessage = null;
     notifyListeners();
@@ -347,11 +418,10 @@ class DriverController extends ChangeNotifier {
         emergencyId: _state.activeEmergencyId,
       );
       final rtt = (resp['ack_roundtrip_ms'] as num?)?.toDouble();
-      final ackAlertId = resp['alert_id'] as String? ?? _state.activeAlertId;
-      _state = _state.copyWith(
-        acknowledged: true,
-        lastAckRoundtripMs: rtt,
-      );
+      final ackAlertId = resp['alert_id'] as String? ?? submittedAlertId;
+      if (_state.activeAlertId == submittedAlertId && _state.isActionable) {
+        _state = _state.copyWith(acknowledged: true, lastAckRoundtripMs: rtt);
+      }
 
       _history = [
         for (final entry in _history)
@@ -374,7 +444,49 @@ class DriverController extends ChangeNotifier {
     final payload = msg['payload'] as Map<String, dynamic>? ?? {};
 
     if (event == 'TARGETED_ALERT' || event == 'DRIVER_TELEMETRY_UPDATE') {
-      final action = payload['action'] as String? ?? 'NO_ALERT';
+      if (msg['vehicle_id'] != _state.vehicleId) return;
+      if (!_state.registered && payload['is_simulated'] != true) return;
+      final eventAt = DateTime.tryParse(msg['timestamp']?.toString() ?? '');
+      if (eventAt == null ||
+          !eventAt.isUtc ||
+          (_lastGuidanceEventAt != null &&
+              !eventAt.isAfter(_lastGuidanceEventAt!))) {
+        return;
+      }
+      final action = payload['action'] as String?;
+      const allowedActions = {
+        'NO_ALERT',
+        'GENERAL_WARNING',
+        'STAY_IN_LANE',
+        'MOVE_LEFT_WHEN_SAFE',
+        'MOVE_RIGHT_WHEN_SAFE',
+        'SLOW_DOWN_AND_KEEP_CLEAR',
+      };
+      if (action == null || !allowedActions.contains(action)) return;
+      final deadline = parseGuidanceDeadline(payload['guidance_valid_until']);
+      if (deadline == null) {
+        // An old packet must not erase still-valid newer guidance.
+        if (_guidanceDeadline == null ||
+            !_guidanceDeadline!.isAfter(DateTime.now().toUtc())) {
+          _invalidateGuidance(
+            'STALE',
+            'Guidance unavailable or expired. Follow road conditions.',
+          );
+          notifyListeners();
+        }
+        return;
+      }
+      _lastGuidanceEventAt = eventAt;
+      _guidanceDeadline = deadline;
+      _guidanceTimer?.cancel();
+      _guidanceTimer = Timer(deadline.difference(DateTime.now().toUtc()), () {
+        if (_guidanceDeadline != deadline) return;
+        _invalidateGuidance(
+          'STALE',
+          'Guidance expired. Follow road conditions.',
+        );
+        notifyListeners();
+      });
       final actionChanged = payload['action_changed'] == true;
       final alertId = payload['alert_id'] as String?;
       final emergencyId = msg['emergency_id'] as String? ?? 'AMB001';
@@ -389,25 +501,36 @@ class DriverController extends ChangeNotifier {
       final polygon = DriverGuidanceState.parsePolygon(
         payload['corridor_polygon'] as Map<String, dynamic>?,
       );
-      final path = DriverGuidanceState.parsePath(payload['predicted_path'] as List<dynamic>?);
+      final path = DriverGuidanceState.parsePath(
+        payload['predicted_path'] as List<dynamic>?,
+      );
 
-      final isNewActiveAlert = event == 'TARGETED_ALERT' &&
+      final isNewActiveAlert =
+          event == 'TARGETED_ALERT' &&
           actionChanged &&
           action != 'NO_ALERT' &&
-          (alertId != _lastAlertIdSpoken || action != _lastSpokenAction);
+          (alertId == null ||
+              !_history.any((entry) => entry.alertId == alertId));
 
       final isSimulated = payload['is_simulated'] == true;
       final vehLocMap = payload['vehicle_location'] as Map<String, dynamic>?;
-      final updatedDriverLatLng = (!_liveGpsEnabled && isSimulated && vehLocMap != null)
+      final updatedDriverLatLng =
+          (!_liveGpsEnabled && isSimulated && vehLocMap != null)
           ? LatLng(
               (vehLocMap['latitude'] as num).toDouble(),
               (vehLocMap['longitude'] as num).toDouble(),
             )
           : _state.driverLocation;
-      final updatedSpeedKmh = (!_liveGpsEnabled && isSimulated && payload['vehicle_speed_kmh'] != null)
+      final updatedSpeedKmh =
+          (!_liveGpsEnabled &&
+              isSimulated &&
+              payload['vehicle_speed_kmh'] != null)
           ? (payload['vehicle_speed_kmh'] as num).toDouble()
           : _state.speedKmh;
-      final updatedHeading = (!_liveGpsEnabled && isSimulated && payload['vehicle_heading'] != null)
+      final updatedHeading =
+          (!_liveGpsEnabled &&
+              isSimulated &&
+              payload['vehicle_heading'] != null)
           ? (payload['vehicle_heading'] as num).toDouble()
           : _state.heading;
 
@@ -418,14 +541,19 @@ class DriverController extends ChangeNotifier {
         speedKmh: updatedSpeedKmh,
         heading: updatedHeading,
         assignedAction: action,
+        guidanceStatus: action == "NO_ALERT" ? "NO_ALERT" : "ACTIVE",
         safetyStatus: payload['safety_status'] as String? ?? 'CLEAR',
-        obstructionScore: (payload['obstruction_score'] as num?)?.toDouble() ?? 0.0,
+        obstructionScore:
+            (payload['obstruction_score'] as num?)?.toDouble() ?? 0.0,
         distanceM: (payload['distance_m'] as num?)?.toDouble() ?? 0.0,
         etaSeconds: (payload['eta_seconds'] as num?)?.toDouble() ?? 0.0,
-        signedLateralOffsetM: (payload['signed_lateral_offset_m'] as num?)?.toDouble() ?? 0.0,
+        signedLateralOffsetM:
+            (payload['signed_lateral_offset_m'] as num?)?.toDouble() ?? 0.0,
         reason: payload['reason'] as String? ?? '',
         emergencyLocation: emgLatLng,
-        emergencyHeading: (payload['emergency_heading'] as num?)?.toDouble() ?? _state.emergencyHeading,
+        emergencyHeading:
+            (payload['emergency_heading'] as num?)?.toDouble() ??
+            _state.emergencyHeading,
         corridorPolygon: polygon,
         predictedPath: path,
         acknowledged: actionChanged ? false : _state.acknowledged,
@@ -436,10 +564,16 @@ class DriverController extends ChangeNotifier {
       }
 
       if (isNewActiveAlert) {
-        _lastSpokenAction = action;
-        _lastAlertIdSpoken = alertId;
-        _audioHaptic.triggerForAction(action);
-        _push.notify(title: 'ELMS Alert ($emergencyId)', body: action);
+        if (alertId != _lastAlertIdSpoken || action != _lastSpokenAction) {
+          _lastSpokenAction = action;
+          _lastAlertIdSpoken = alertId;
+          _audioHaptic.triggerForAction(action);
+          _push.notify(
+            title: 'ELMS Alert ($emergencyId)',
+            body: action.replaceAll('_', ' '),
+            validUntil: deadline,
+          );
+        }
 
         final newEntry = DriverAlertEntry(
           alertId: alertId ?? 'WS-${DateTime.now().millisecondsSinceEpoch}',
@@ -450,7 +584,9 @@ class DriverController extends ChangeNotifier {
           obstructionScore: _state.obstructionScore,
           safetyStatus: _state.safetyStatus,
           reason: _state.reason,
-          timestamp: msg['timestamp'] as String? ?? DateTime.now().toUtc().toIso8601String(),
+          timestamp:
+              msg['timestamp'] as String? ??
+              DateTime.now().toUtc().toIso8601String(),
         );
         _history = [newEntry, ..._history].take(50).toList();
         _persistHistory();
@@ -458,15 +594,53 @@ class DriverController extends ChangeNotifier {
 
       notifyListeners();
     } else if (event == 'MISSION_STOPPED' || event == 'SIMULATION_STOPPED') {
-      _lastSpokenAction = 'NO_ALERT';
-      _state = _state.copyWith(
-        assignedAction: 'NO_ALERT',
-        safetyStatus: 'CLEAR',
-        obstructionScore: 0.0,
-        distanceM: 0.0,
-        etaSeconds: 0.0,
-        reason: 'Emergency mission cleared.',
-        clearEmergency: true,
+      if (msg['emergency_id'] != _state.activeEmergencyId) return;
+      final stoppedAt = DateTime.tryParse(msg['timestamp']?.toString() ?? '');
+      if (stoppedAt != null &&
+          _lastGuidanceEventAt != null &&
+          stoppedAt.isBefore(_lastGuidanceEventAt!)) {
+        return;
+      }
+      if (stoppedAt != null &&
+          (_lastGuidanceEventAt == null ||
+              stoppedAt.isAfter(_lastGuidanceEventAt!))) {
+        _lastGuidanceEventAt = stoppedAt;
+      }
+      _invalidateGuidance(
+        'INACTIVE',
+        'Emergency mission ended. Stay aware of road conditions.',
+      );
+      notifyListeners();
+    }
+  }
+
+  void _invalidateGuidance(String status, String reason) {
+    _guidanceTimer?.cancel();
+    _guidanceTimer = null;
+    _guidanceDeadline = null;
+    _lastSpokenAction = 'NO_ALERT';
+    _audioHaptic.stopGuidance();
+    _state = _state.copyWith(
+      guidanceStatus: status,
+      assignedAction: 'NO_ALERT',
+      safetyStatus: 'UNKNOWN',
+      obstructionScore: 0,
+      distanceM: 0,
+      etaSeconds: 0,
+      signedLateralOffsetM: 0,
+      reason: reason,
+      clearEmergency: true,
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _guidanceDeadline != null &&
+        !_guidanceDeadline!.isAfter(DateTime.now().toUtc())) {
+      _invalidateGuidance(
+        'STALE',
+        'Guidance expired while the app was inactive.',
       );
       notifyListeners();
     }
@@ -475,12 +649,17 @@ class DriverController extends ChangeNotifier {
   Future<void> _persistHistory() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_prefHistoryKey, DriverAlertEntry.encodeList(_history));
+      await prefs.setString(
+        _prefHistoryKey,
+        DriverAlertEntry.encodeList(_history),
+      );
     } catch (_) {}
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _guidanceTimer?.cancel();
     _wsEventsSub?.cancel();
     _wsStatusSub?.cancel();
     _wsLatencySub?.cancel();

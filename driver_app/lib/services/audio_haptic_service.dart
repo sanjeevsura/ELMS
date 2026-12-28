@@ -37,11 +37,15 @@ class AudioHapticService {
 
   Future<void> _speakAction(String action) async {
     final phrase = switch (action) {
-      'MOVE_LEFT_WHEN_SAFE' => 'Emergency vehicle approaching. Move left when safe.',
-      'MOVE_RIGHT_WHEN_SAFE' => 'Emergency vehicle approaching. Move right when safe.',
-      'SLOW_DOWN_AND_KEEP_CLEAR' => 'Emergency vehicle critical proximity. Slow down and keep clear.',
-      'STAY_IN_LANE' => 'Emergency vehicle passing adjacent. Stay in your lane.',
-      'GENERAL_WARNING' => 'Emergency vehicle nearby. Check surroundings and clear lane.',
+      'MOVE_LEFT_WHEN_SAFE' =>
+        'Emergency vehicle approaching. Move left when safe.',
+      'MOVE_RIGHT_WHEN_SAFE' =>
+        'Emergency vehicle approaching. Move right when safe.',
+      'SLOW_DOWN_AND_KEEP_CLEAR' =>
+        'Emergency vehicle critical proximity. Slow down and keep clear.',
+      'STAY_IN_LANE' =>
+        'Emergency vehicle passing adjacent. Stay in your lane.',
+      'GENERAL_WARNING' => 'Emergency vehicle nearby. Check surroundings and keep clear when safe.',
       _ => '',
     };
     if (phrase.isEmpty) return;
@@ -75,9 +79,14 @@ class AudioHapticService {
     }
   }
 
-  Future<void> dispose() async {
+  Future<void> stopGuidance() async {
     try {
       await _tts.stop();
     } catch (_) {}
+    try {
+      await Vibration.cancel();
+    } catch (_) {}
   }
+
+  Future<void> dispose() async => stopGuidance();
 }

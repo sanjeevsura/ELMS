@@ -29,10 +29,7 @@ class DriverAlertEntry {
   final bool acknowledged;
   final double? ackRoundtripMs;
 
-  DriverAlertEntry copyWith({
-    bool? acknowledged,
-    double? ackRoundtripMs,
-  }) {
+  DriverAlertEntry copyWith({bool? acknowledged, double? ackRoundtripMs}) {
     return DriverAlertEntry(
       alertId: alertId,
       emergencyId: emergencyId,
@@ -49,24 +46,25 @@ class DriverAlertEntry {
   }
 
   Map<String, dynamic> toJson() => {
-        'alert_id': alertId,
-        'emergency_id': emergencyId,
-        'assigned_action': action,
-        'distance_m': distanceM,
-        'eta_seconds': etaSeconds,
-        'obstruction_score': obstructionScore,
-        'safety_status': safetyStatus,
-        'reason': reason,
-        'created_at': timestamp,
-        'acknowledged': acknowledged,
-        'ack_roundtrip_ms': ackRoundtripMs,
-      };
+    'alert_id': alertId,
+    'emergency_id': emergencyId,
+    'assigned_action': action,
+    'distance_m': distanceM,
+    'eta_seconds': etaSeconds,
+    'obstruction_score': obstructionScore,
+    'safety_status': safetyStatus,
+    'reason': reason,
+    'created_at': timestamp,
+    'acknowledged': acknowledged,
+    'ack_roundtrip_ms': ackRoundtripMs,
+  };
 
   factory DriverAlertEntry.fromJson(Map<String, dynamic> json) {
     return DriverAlertEntry(
       alertId: json['alert_id'] as String? ?? 'LOCAL',
       emergencyId: json['emergency_id'] as String? ?? 'AMB001',
-      action: (json['assigned_action'] ?? json['action']) as String? ?? 'NO_ALERT',
+      action:
+          (json['assigned_action'] ?? json['action']) as String? ?? 'NO_ALERT',
       distanceM: (json['distance_m'] as num?)?.toDouble() ?? 0.0,
       etaSeconds: (json['eta_seconds'] as num?)?.toDouble() ?? 0.0,
       obstructionScore: (json['obstruction_score'] as num?)?.toDouble() ?? 0.0,
@@ -106,6 +104,7 @@ class DriverGuidanceState {
     required this.etaSeconds,
     required this.signedLateralOffsetM,
     required this.reason,
+    this.guidanceStatus = "UNAVAILABLE",
     this.activeEmergencyId,
     this.activeAlertId,
     this.acknowledged = false,
@@ -129,6 +128,7 @@ class DriverGuidanceState {
   final double etaSeconds;
   final double signedLateralOffsetM;
   final String reason;
+  final String guidanceStatus;
   final String? activeEmergencyId;
   final String? activeAlertId;
   final bool acknowledged;
@@ -144,23 +144,24 @@ class DriverGuidanceState {
       assignedAction == 'SLOW_DOWN_AND_KEEP_CLEAR' ||
       assignedAction == 'GENERAL_WARNING';
 
-  bool get isActionable => assignedAction != 'NO_ALERT';
+  bool get isActionable =>
+      guidanceStatus == 'ACTIVE' && assignedAction != 'NO_ALERT';
 
   factory DriverGuidanceState.initial() => const DriverGuidanceState(
-        vehicleId: 'V102',
-        registered: false,
-        driverLocation: LatLng(12.9716, 77.5958),
-        speedKmh: 0.0,
-        heading: 90.0,
-        locationSharing: true,
-        assignedAction: 'NO_ALERT',
-        safetyStatus: 'CLEAR',
-        obstructionScore: 0.0,
-        distanceM: 0.0,
-        etaSeconds: 0.0,
-        signedLateralOffsetM: 0.0,
-        reason: 'Monitoring corridor traffic.',
-      );
+    vehicleId: 'V102',
+    registered: false,
+    driverLocation: LatLng(12.9716, 77.5958),
+    speedKmh: 0.0,
+    heading: 90.0,
+    locationSharing: true,
+    assignedAction: 'NO_ALERT',
+    safetyStatus: 'UNKNOWN',
+    obstructionScore: 0.0,
+    distanceM: 0.0,
+    etaSeconds: 0.0,
+    signedLateralOffsetM: 0.0,
+    reason: 'Waiting for fresh emergency guidance. Stay alert.',
+  );
 
   DriverGuidanceState copyWith({
     String? vehicleId,
@@ -176,6 +177,7 @@ class DriverGuidanceState {
     double? etaSeconds,
     double? signedLateralOffsetM,
     String? reason,
+    String? guidanceStatus,
     String? activeEmergencyId,
     String? activeAlertId,
     bool? acknowledged,
@@ -200,14 +202,31 @@ class DriverGuidanceState {
       etaSeconds: etaSeconds ?? this.etaSeconds,
       signedLateralOffsetM: signedLateralOffsetM ?? this.signedLateralOffsetM,
       reason: reason ?? this.reason,
-      activeEmergencyId: clearEmergency ? null : (activeEmergencyId ?? this.activeEmergencyId),
-      activeAlertId: clearEmergency ? null : (activeAlertId ?? this.activeAlertId),
-      acknowledged: clearEmergency ? false : (acknowledged ?? this.acknowledged),
-      lastAckRoundtripMs: clearEmergency ? null : (lastAckRoundtripMs ?? this.lastAckRoundtripMs),
-      emergencyLocation: clearEmergency ? null : (emergencyLocation ?? this.emergencyLocation),
-      emergencyHeading: clearEmergency ? 0.0 : (emergencyHeading ?? this.emergencyHeading),
-      corridorPolygon: clearEmergency ? const [] : (corridorPolygon ?? this.corridorPolygon),
-      predictedPath: clearEmergency ? const [] : (predictedPath ?? this.predictedPath),
+      guidanceStatus: guidanceStatus ?? this.guidanceStatus,
+      activeEmergencyId: clearEmergency
+          ? null
+          : (activeEmergencyId ?? this.activeEmergencyId),
+      activeAlertId: clearEmergency
+          ? null
+          : (activeAlertId ?? this.activeAlertId),
+      acknowledged: clearEmergency
+          ? false
+          : (acknowledged ?? this.acknowledged),
+      lastAckRoundtripMs: clearEmergency
+          ? null
+          : (lastAckRoundtripMs ?? this.lastAckRoundtripMs),
+      emergencyLocation: clearEmergency
+          ? null
+          : (emergencyLocation ?? this.emergencyLocation),
+      emergencyHeading: clearEmergency
+          ? 0.0
+          : (emergencyHeading ?? this.emergencyHeading),
+      corridorPolygon: clearEmergency
+          ? const []
+          : (corridorPolygon ?? this.corridorPolygon),
+      predictedPath: clearEmergency
+          ? const []
+          : (predictedPath ?? this.predictedPath),
     );
   }
 
@@ -229,7 +248,10 @@ class DriverGuidanceState {
     return [
       for (final wp in rawWps)
         if (wp is Map<String, dynamic>)
-          LatLng((wp['latitude'] as num).toDouble(), (wp['longitude'] as num).toDouble()),
+          LatLng(
+            (wp['latitude'] as num).toDouble(),
+            (wp['longitude'] as num).toDouble(),
+          ),
     ];
   }
 }

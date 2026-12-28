@@ -9,6 +9,7 @@ class DeviceLocationResult {
     required this.speedKmh,
     required this.heading,
     this.accuracyM,
+    required this.observedAt,
   });
 
   final double latitude;
@@ -16,6 +17,7 @@ class DeviceLocationResult {
   final double speedKmh;
   final double heading;
   final double? accuracyM;
+  final DateTime observedAt;
 }
 
 class GpsStatusSnapshot {
@@ -44,7 +46,8 @@ class EmergencyLocationService {
         LocationPermission.deniedForever => 'DENIED',
         LocationPermission.unableToDetermine => 'UNKNOWN',
       };
-      final available = serviceEnabled &&
+      final available =
+          serviceEnabled &&
           (permission == LocationPermission.always ||
               permission == LocationPermission.whileInUse);
       return GpsStatusSnapshot(
@@ -86,7 +89,9 @@ class EmergencyLocationService {
       throw Exception(err);
     }
     final pos = await Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(accuracy: LocationAccuracy.bestForNavigation),
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+      ),
     );
     return DeviceLocationResult(
       latitude: pos.latitude,
@@ -94,6 +99,7 @@ class EmergencyLocationService {
       speedKmh: (pos.speed < 0 ? 0.0 : pos.speed) * 3.6,
       heading: pos.heading < 0 ? 0.0 : pos.heading % 360.0,
       accuracyM: pos.accuracy,
+      observedAt: pos.timestamp.toUtc(),
     );
   }
 
@@ -108,25 +114,24 @@ class EmergencyLocationService {
       return;
     }
 
-    _sub = Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.bestForNavigation,
-        distanceFilter: 2,
-      ),
-    ).listen(
-      (pos) {
-        onPosition(
-          DeviceLocationResult(
-            latitude: pos.latitude,
-            longitude: pos.longitude,
-            speedKmh: (pos.speed < 0 ? 0.0 : pos.speed) * 3.6,
-            heading: pos.heading < 0 ? 0.0 : pos.heading % 360.0,
-            accuracyM: pos.accuracy,
+    _sub =
+        Geolocator.getPositionStream(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.bestForNavigation,
+            distanceFilter: 2,
           ),
-        );
-      },
-      onError: (Object e) => onError('GPS stream error: $e'),
-    );
+        ).listen((pos) {
+          onPosition(
+            DeviceLocationResult(
+              latitude: pos.latitude,
+              longitude: pos.longitude,
+              speedKmh: (pos.speed < 0 ? 0.0 : pos.speed) * 3.6,
+              heading: pos.heading < 0 ? 0.0 : pos.heading % 360.0,
+              accuracyM: pos.accuracy,
+              observedAt: pos.timestamp.toUtc(),
+            ),
+          );
+        }, onError: (Object e) => onError('GPS stream error: $e'));
   }
 
   Future<void> stopTracking() async {

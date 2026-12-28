@@ -2,23 +2,23 @@ import 'package:flutter/material.dart';
 
 /// ELMS COMMAND — Dynamic Emergency Operations HUD color & typography tokens.
 class HudColors {
-  static const Color background = Color(0xFF090D16);
-  static const Color surface = Color(0xFF111827);
-  static const Color surfaceElevated = Color(0xFF172235);
-  static const Color border = Color(0xFF26334D);
+  static const Color background = Color(0xFFF5F2EC);
+  static const Color surface = Color(0xFFFFFCF7);
+  static const Color surfaceElevated = Color(0xFFEAE6DE);
+  static const Color border = Color(0xFFC8CEC7);
 
-  static const Color crimson = Color(0xFFFF3548);
-  static const Color crimsonContainer = Color(0xFF3B0D16);
-  static const Color cyan = Color(0xFF20D9FF);
-  static const Color cyanContainer = Color(0xFF0B2E3B);
-  static const Color emerald = Color(0xFF00D6A0);
-  static const Color emeraldContainer = Color(0xFF093329);
-  static const Color amber = Color(0xFFFFB020);
-  static const Color amberContainer = Color(0xFF382608);
+  static const Color crimson = Color(0xFFA91F32);
+  static const Color crimsonContainer = Color(0xFFFBE5E6);
+  static const Color cyan = Color(0xFF125E59);
+  static const Color cyanContainer = Color(0xFFDAEDE8);
+  static const Color emerald = Color(0xFF176347);
+  static const Color emeraldContainer = Color(0xFFDDEDE1);
+  static const Color amber = Color(0xFF89500B);
+  static const Color amberContainer = Color(0xFFF7E8CB);
 
-  static const Color slate = Color(0xFF8492A8);
-  static const Color textPrimary = Color(0xFFF2F5FA);
-  static const Color textSecondary = Color(0xFF8492A8);
+  static const Color slate = Color(0xFF4D5B55);
+  static const Color textPrimary = Color(0xFF263631);
+  static const Color textSecondary = Color(0xFF4D5B55);
 }
 
 class HudTextStyles {
@@ -59,9 +59,9 @@ class HudTextStyles {
 
 ThemeData buildEmergencyHudTheme() {
   return ThemeData(
-    brightness: Brightness.dark,
+    brightness: Brightness.light,
     scaffoldBackgroundColor: HudColors.background,
-    colorScheme: const ColorScheme.dark(
+    colorScheme: const ColorScheme.light(
       primary: HudColors.crimson,
       secondary: HudColors.cyan,
       tertiary: HudColors.emerald,
