@@ -55,7 +55,7 @@ def test_real_mongo_socket_receipt_and_privacy_lifecycle(tmp_path):
     wsbase = f"ws://127.0.0.1:{app_port}"
     mongo = MongoClient(mongo_uri, serverSelectionTimeoutMS=3000)
     assert mongo.admin.command("ping")["ok"] == 1
-    assert not mongo.list_database_names(filter={"name": db_name})
+    assert not list(mongo.list_databases(filter={"name": db_name}, nameOnly=True))
 
     def auth(role, id_):
         return {"Authorization": f"Bearer {tokens[role][id_]}"}
