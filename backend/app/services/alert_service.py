@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional
 from app.database import db_manager
 from app.metrics import metrics_collector
 from app.models import AlertAcknowledgeRequest
+from app.services.participation import participating
 from app.utils.time_utils import parse_utc, utc_iso, utc_now
 from app.websocket_manager import ws_manager
 
@@ -41,7 +42,9 @@ class AlertService:
         active_alert = None
         guidance_status = "UNAVAILABLE"
         valid_until = None
-        if vehicle and vehicle.get("guidance_emergency_id"):
+        if vehicle and not participating(vehicle):
+            guidance_status = "OPTED_OUT"
+        elif vehicle and vehicle.get("guidance_emergency_id"):
             mission = await db.emergencies.find_one({"emergency_id": vehicle["guidance_emergency_id"]})
             deadline = parse_utc(vehicle.get("guidance_valid_until"))
             if not mission or mission.get("status") != "ACTIVE":

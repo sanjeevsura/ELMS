@@ -380,13 +380,13 @@ class CorridorDecisionEngine:
                 safety_status = SafetyStatus.CLEAR
                 reason = "Vehicle is behind the predicted corridor origin; no forward obstruction advisory."
 
-            # Filter 3: Privacy fallback (location sharing disabled within 400m)
+            # Filter 3: Privacy fallback (consenting limited-sharing participant within 400m)
             elif not veh.location_sharing and dist_m <= D_GEN:
                 scores, s_obs = self.compute_component_scores(dist_m, abs_lat_m, eta_sec)
                 action = ActionType.GENERAL_WARNING
                 safety_status = SafetyStatus.PRIVACY_FALLBACK
                 reason = (
-                    f"Location sharing disabled within {D_GEN:.0f}m ({dist_m:.1f}m); "
+                    f"Limited-sharing participant within {D_GEN:.0f}m ({dist_m:.1f}m); "
                     "issuing non-specific GENERAL_WARNING."
                 )
 
@@ -395,7 +395,7 @@ class CorridorDecisionEngine:
                 s_obs = 0.0
                 action = ActionType.NO_ALERT
                 safety_status = SafetyStatus.OUT_OF_RANGE
-                reason = f"Location sharing disabled and distance ({dist_m:.1f}m) > {D_GEN:.0f}m."
+                reason = f"Limited-sharing participant and distance ({dist_m:.1f}m) > {D_GEN:.0f}m."
 
             else:
                 # Full scoring within 500m

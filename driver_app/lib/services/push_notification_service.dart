@@ -4,6 +4,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_haptic_service.dart';
 
@@ -21,6 +22,27 @@ DateTime? parseGuidanceDeadline(Object? raw, {DateTime? now}) {
     return null;
   }
   return deadline;
+}
+
+const String participationPreferenceKey = 'elms_active_participation_id';
+
+/// The session ID is a non-secret generation marker, not an access token.
+/// Reload preferences in a background isolate before showing a data-only push.
+Future<bool> canPresentPush(Map<String, dynamic> data) async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
+  final secure = (prefs.getString('elms_driver_backend_host') ?? '').startsWith(
+    'https://',
+  );
+  final sessionId = data['participation_id'];
+  if (secure || sessionId != null) {
+    return sessionId is String &&
+        sessionId.isNotEmpty &&
+        prefs.getString('elms_pending_leave_id') == null &&
+        sessionId == prefs.getString(participationPreferenceKey) &&
+        data['vehicle_id'] == prefs.getString('elms_driver_vehicle_id');
+  }
+  return true; // private legacy demo; deadline checks still apply
 }
 
 const String elmsCriticalChannelId = 'elms_critical_alerts';
@@ -47,7 +69,7 @@ Future<void> elmsFirebaseBackgroundHandler(RemoteMessage message) async {
 
   final data = message.data;
   final deadline = parseGuidanceDeadline(data['guidance_valid_until']);
-  if (deadline == null) return;
+  if (deadline == null || !await canPresentPush(data)) return;
   final action = data['action']?.toString() ?? 'NO_ALERT';
   final emergencyId = data['emergency_id']?.toString() ?? 'AMB001';
   final distM = data['distance_m']?.toString() ?? '--';
@@ -64,11 +86,16 @@ Future<void> elmsFirebaseBackgroundHandler(RemoteMessage message) async {
       >()
       ?.createNotificationChannel(_elmsChannel);
 
-  if (action != 'NO_ALERT' && deadline.isAfter(DateTime.now().toUtc())) {
+  if (action != 'NO_ALERT' &&
+      deadline.isAfter(DateTime.now().toUtc()) &&
+      await canPresentPush(data)) {
+    final notificationId = emergencyId.hashCode ^ action.hashCode;
     await plugin.show(
-      emergencyId.hashCode ^ action.hashCode,
-      message.notification?.title ??
-          'ELMS $emergencyId: ${action.replaceAll('_', ' ')}',
+      notificationId,
+      data['safety_status'] == 'MULTIPLE_EMERGENCIES'
+          ? 'ELMS · Multiple emergency vehicles'
+          : (message.notification?.title ??
+                'ELMS $emergencyId: ${action.replaceAll('_', ' ')}'),
       message.notification?.body ?? 'Dist ${distM}m · ETA ${etaS}s',
       NotificationDetails(
         android: AndroidNotificationDetails(
@@ -87,6 +114,10 @@ Future<void> elmsFirebaseBackgroundHandler(RemoteMessage message) async {
       ),
     );
 
+    if (!await canPresentPush(data)) {
+      await plugin.cancel(notificationId);
+      return;
+    }
     final audioHaptic = AudioHapticService();
     await audioHaptic.triggerForAction(action);
   }
@@ -104,7 +135,11 @@ abstract class PushNotificationService {
     required String title,
     required String body,
     required DateTime validUntil,
+    String? participationId,
+    String? vehicleId,
   });
+
+  Future<void> clearAlerts();
 
   void dispose();
 }
@@ -199,14 +234,21 @@ class FcmPushNotificationService implements PushNotificationService {
     required String title,
     required String body,
     required DateTime validUntil,
+    String? participationId,
+    String? vehicleId,
   }) async {
     final remaining = validUntil
         .difference(DateTime.now().toUtc())
         .inMilliseconds;
-    if (remaining <= 0) return;
+    final consent = {
+      'participation_id': participationId,
+      'vehicle_id': vehicleId,
+    };
+    if (remaining <= 0 || !await canPresentPush(consent)) return;
     try {
+      final notificationId = title.hashCode ^ body.hashCode;
       await _local.show(
-        title.hashCode ^ body.hashCode,
+        notificationId,
         title,
         body,
         NotificationDetails(
@@ -221,9 +263,17 @@ class FcmPushNotificationService implements PushNotificationService {
           ),
         ),
       );
+      if (!await canPresentPush(consent)) await _local.cancel(notificationId);
     } catch (e) {
       debugPrint('Heads-up notification skipped: $e');
     }
+  }
+
+  @override
+  Future<void> clearAlerts() async {
+    try {
+      await _local.cancelAll();
+    } catch (_) {}
   }
 
   @override
@@ -258,7 +308,12 @@ class WebSocketPushNotificationService implements PushNotificationService {
     required String title,
     required String body,
     required DateTime validUntil,
+    String? participationId,
+    String? vehicleId,
   }) async {}
+
+  @override
+  Future<void> clearAlerts() async {}
 
   @override
   void dispose() {

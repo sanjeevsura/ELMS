@@ -11,6 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 from app.models import ActionType
+from app.services.participation import participating
 from app.utils.time_utils import parse_utc, utc_iso, utc_now
 from app.websocket_manager import ws_manager
 
@@ -59,7 +60,7 @@ async def publish_vehicle_guidance(db: Any, notifier: Any, vehicle_id: str, acti
                                    received_at: str, completed_at: str) -> dict | None:
     """Publish aggregate guidance for one vehicle and deduplicate actual delivery."""
     vehicle = await db.vehicles.find_one({"vehicle_id": vehicle_id})
-    if not vehicle:
+    if not vehicle or not participating(vehicle):
         return None
     docs = await db.guidance_decisions.find({
         "vehicle_id": vehicle_id,
@@ -73,6 +74,8 @@ async def publish_vehicle_guidance(db: Any, notifier: Any, vehicle_id: str, acti
         return None
 
     payload = result["payload"]
+    if vehicle.get("participation_id"):
+        payload["participation_id"] = vehicle["participation_id"]
     action = payload["action"]
     primary_id = result["emergency_id"]
     ids = result["ids"]

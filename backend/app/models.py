@@ -188,6 +188,8 @@ class VehicleRegisterRequest(BaseModel):
     vehicle_type: str = Field(default="CAR", max_length=32)
     client_timestamp: Optional[str] = None
     location_sharing: bool = True
+    participation_consent: Optional[bool] = None
+    participation_id: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     is_simulated: bool = False
 
     @model_validator(mode="after")
@@ -204,6 +206,7 @@ class VehicleRegisterRequest(BaseModel):
 
 
 class VehicleFcmTokenRequest(BaseModel):
+    participation_id: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     fcm_token: Optional[str] = Field(default=None, min_length=1, max_length=4096)
     device_token: Optional[str] = Field(default=None, min_length=1, max_length=4096)
 
@@ -223,6 +226,7 @@ class VehicleLocationUpdateRequest(BaseModel):
     heading: float = Field(default=0.0)
     speed_kmh: float = Field(default=0.0, ge=0.0)
     location_sharing: Optional[bool] = None
+    participation_id: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     client_timestamp: Optional[str] = None
     is_simulated: bool = False
 
@@ -230,6 +234,10 @@ class VehicleLocationUpdateRequest(BaseModel):
     @classmethod
     def wrap_heading(cls, v: float) -> float:
         return float(v % 360.0)
+
+
+class VehicleLeaveRequest(BaseModel):
+    participation_id: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 class AlertAcknowledgeRequest(BaseModel):

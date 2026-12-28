@@ -50,6 +50,11 @@ class ActionBanner extends StatelessWidget {
         DriverHudColors.amber,
       ),
       _ => switch (status) {
+        'OPTED_OUT' => (
+          'OPTED OUT',
+          Icons.location_disabled_rounded,
+          DriverHudColors.slate,
+        ),
         'STALE' => (
           'GUIDANCE EXPIRED',
           Icons.timer_off_outlined,

@@ -72,6 +72,12 @@ class CorridorService:
         if bool(emergency_doc.get("is_simulated", False)) != req.is_simulated:
             raise ValueError("Emergency update does not match the mission operating mode.")
 
+        previous_observation = parse_utc(emergency_doc.get("location_observed_at"))
+        if req.client_timestamp and previous_observation:
+            observation = parse_utc(observed_at)
+            if observation < previous_observation or (observation == previous_observation and not bypass_jump_check):
+                raise ValueError("GPS observation is not newer than the stored mission fix.")
+
         emg_type = req.emergency_type or EmergencyType(emergency_doc.get("emergency_type", "AMBULANCE"))
         destination = req.destination
         if destination is None and emergency_doc.get("destination"):

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'server_endpoint.dart';
 
@@ -31,6 +32,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
   static const String _prefHistoryKey = 'elms_driver_alert_history';
   static const String _prefSoundKey = 'elms_driver_sound_enabled';
   static const String _prefHapticsKey = 'elms_driver_haptics_enabled';
+  static const String _prefPendingLeaveKey = 'elms_pending_leave_id';
   static const String defaultHost = '10.0.2.2:8000';
 
   final DriverApiClient _api;
@@ -52,8 +54,20 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
   bool get paired => _paired;
   bool get secureReady =>
       !secureMode || (_paired && _wsStatus == DriverWsStatus.connected);
+  String? _participationId;
+  String? _pendingLeaveId;
+  bool _leaving = false;
+  bool get leavePending => _pendingLeaveId != null;
   String get modeLabel => secureMode
-      ? (secureReady ? 'SECURE CONNECTION' : 'PAIR IN SETTINGS')
+      ? (leavePending
+            ? 'OPTED OUT · SERVER CONFIRMATION PENDING'
+            : !secureReady
+            ? 'PAIR / RECONNECT IN SETTINGS'
+            : _state.registered
+            ? 'SECURE · PARTICIPATING'
+            : _state.locationSharing
+            ? 'READY TO JOIN · CONNECT'
+            : 'OPTED OUT · NO LIVE ALERTS')
       : 'PRIVATE DEMO · NOT FOR ROAD USE';
 
   DriverWsStatus _wsStatus = DriverWsStatus.disconnected;
@@ -104,19 +118,45 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
       } catch (_) {}
     }
 
-    _state = _state.copyWith(vehicleId: savedVehicleId);
+    // Process restart never silently resumes participation.
+    if (secureMode) {
+      _pendingLeaveId =
+          prefs.getString(_prefPendingLeaveKey) ??
+          prefs.getString(participationPreferenceKey);
+      if (_pendingLeaveId != null)
+        await prefs.setString(_prefPendingLeaveKey, _pendingLeaveId!);
+    }
+    await prefs.remove(participationPreferenceKey);
+    _state = _state.copyWith(
+      vehicleId: savedVehicleId,
+      locationSharing: !secureMode,
+    );
+    if (secureMode)
+      _invalidateGuidance(
+        'OPTED_OUT',
+        'Join explicitly to receive live alerts.',
+      );
     await _push.initialize();
     await _audioHaptic.initialize();
 
     _fcmTokenSub = _push.tokenStream.listen((token) async {
       if (_state.registered && token.isNotEmpty) {
+        final session = _participationId;
         try {
           await _api.updateFcmToken(
             host: _backendHost,
             vehicleId: _state.vehicleId,
             fcmToken: token,
+            participationId: session,
           );
-        } catch (_) {}
+        } catch (e) {
+          if (secureMode &&
+              session == _participationId &&
+              e is DriverApiException &&
+              e.sessionRejected) {
+            await _leaveSecureParticipation();
+          }
+        }
       }
     });
     _fcmFgSub = _push.foregroundAlerts.listen((data) {
@@ -124,7 +164,10 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
       final deadline = parseGuidanceDeadline(data['guidance_valid_until']);
       if (deadline == null ||
           data['vehicle_id'] != _state.vehicleId ||
-          !_state.registered) {
+          !_state.registered ||
+          (secureMode &&
+              (_participationId == null ||
+                  data['participation_id'] != _participationId))) {
         return;
       }
       final alertId = data['alert_id']?.toString();
@@ -134,9 +177,13 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
         _lastAlertIdSpoken = alertId;
         _audioHaptic.triggerForAction(action);
         _push.notify(
-          title: "ELMS Alert (${data['emergency_id'] ?? 'nearby'})",
+          title: data['safety_status'] == 'MULTIPLE_EMERGENCIES'
+              ? 'ELMS · Multiple emergency vehicles'
+              : "ELMS Alert (${data['emergency_id'] ?? 'nearby'})",
           body: action.replaceAll('_', ' '),
           validUntil: deadline,
+          participationId: _participationId,
+          vehicleId: _state.vehicleId,
         );
       }
     });
@@ -146,10 +193,12 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
       if (_ws.failure != null) {
         _errorMessage = _ws.failure;
         _paired = false;
+        if (secureMode) unawaited(_leaveSecureParticipation());
         _api.setCredential(null, null);
         _ws.setCredential(null, null);
       }
-      if (status != DriverWsStatus.connected) {
+      if (status != DriverWsStatus.connected &&
+          (!secureMode || _state.registered)) {
         _invalidateGuidance(
           'OFFLINE',
           'Live connection unavailable. Follow road conditions.',
@@ -160,6 +209,8 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
           'Connection restored. Waiting for fresh guidance.',
         );
       }
+      if (status == DriverWsStatus.connected && leavePending)
+        unawaited(_retryLeave());
       notifyListeners();
     });
     _wsLatencySub = _ws.latencyStream.listen((ms) {
@@ -222,6 +273,17 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
     }
+    if (secureMode && (_participationId != null || leavePending)) {
+      // Re-pairing the same identity after a restart is necessary to retry
+      // its remembered revocation. Never discard a pending stop by switching IDs.
+      if (!sameIdentity || _paired) {
+        await _leaveSecureParticipation();
+        if (leavePending && !sameIdentity)
+          throw StateError(
+            'Server has not confirmed opt-out. Re-pair this vehicle and retry before changing vehicle or server.',
+          );
+      }
+    }
     _ws.disconnect();
     _wsStatus = DriverWsStatus.disconnected;
     _api.setCredential(null, null);
@@ -241,6 +303,12 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     await _location.stopTracking();
     _liveGpsEnabled = false;
     _backendHost = normalized;
+    _state = _state.copyWith(locationSharing: !secure);
+    if (secure)
+      _invalidateGuidance(
+        'OPTED_OUT',
+        'Join explicitly to receive live alerts.',
+      );
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefHostKey, normalized);
     await prefs.setString(_prefVehicleIdKey, id);
@@ -270,7 +338,16 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  static String _newParticipationId() {
+    final random = Random.secure();
+    return List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+  }
+
   Future<void> connectVehicle(String rawVehicleId) async {
+    if (_busy || _leaving) return;
     final vid = rawVehicleId.trim().toUpperCase();
     if (!ServerEndpoint.validId(vid)) {
       _errorMessage = 'Enter a valid vehicle ID.';
@@ -282,18 +359,24 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
         (!secureReady ||
             vid != _state.vehicleId ||
             !_liveGpsEnabled ||
-            !_state.locationSharing)) {
-      _errorMessage = 'Pair this ID in Settings and enable live location before connecting.';
+            !_state.locationSharing ||
+            leavePending ||
+            _state.registered)) {
+      _errorMessage = 'Pair this ID, opt in, and enable live GPS. End any previous session first.';
       notifyListeners();
       return;
     }
     _busy = true;
     _errorMessage = null;
+    final session = secureMode ? _newParticipationId() : null;
+    _participationId = session;
     notifyListeners();
 
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefVehicleIdKey, vid);
+      // If killed during registration, retry revocation on next secure pairing.
+      if (session != null) await prefs.setString(_prefPendingLeaveKey, session);
 
       var lat = _state.driverLocation.latitude;
       var lon = _state.driverLocation.longitude;
@@ -320,7 +403,8 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
                   10)) {
         throw StateError('Waiting for a fresh GPS fix.');
       }
-      await _api.registerVehicle(
+      if (session != null && session != _participationId) return;
+      final result = await _api.registerVehicle(
         host: _backendHost,
         vehicleId: vid,
         latitude: lat,
@@ -330,7 +414,25 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
         locationSharing: _state.locationSharing,
         fcmToken: _push.currentToken,
         observedAt: observedAt,
+        participationId: session,
       );
+      if (session != null) {
+        if (session != _participationId) return;
+        if (result['participation_id'] != session)
+          throw StateError('Server did not confirm participation.');
+        await prefs.setString(participationPreferenceKey, session);
+        if (session != _participationId) {
+          await prefs.remove(participationPreferenceKey);
+          return;
+        }
+        await prefs.remove(_prefPendingLeaveKey);
+        if (session != _participationId) {
+          if (_pendingLeaveId == session)
+            await prefs.setString(_prefPendingLeaveKey, session);
+          await prefs.remove(participationPreferenceKey);
+          return;
+        }
+      }
 
       final fcmToken = _push.currentToken;
       if (fcmToken != null && fcmToken.isNotEmpty) {
@@ -339,10 +441,12 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
             host: _backendHost,
             vehicleId: vid,
             fcmToken: fcmToken,
+            participationId: session,
           );
         } catch (_) {}
       }
 
+      if (session != null && session != _participationId) return;
       _lastGpsObservedAt = observedAt;
       _invalidateGuidance(
         "UNAVAILABLE",
@@ -357,9 +461,11 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
         speedKmh: speed,
       );
 
-      _ws.connect(_backendHost, vehicleId: vid);
+      if (!secureMode) _ws.connect(_backendHost, vehicleId: vid);
       await syncAlertHistory();
     } catch (e) {
+      if (session != null && session == _participationId)
+        await _leaveSecureParticipation();
       _errorMessage = 'Registration failed: $e';
     } finally {
       _busy = false;
@@ -393,6 +499,10 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
       await _location.startTracking(
         onPosition: (sample) async {
+          if (!_liveGpsEnabled ||
+              (_lastGpsObservedAt != null &&
+                  !sample.observedAt.isAfter(_lastGpsObservedAt!)))
+            return;
           _lastGpsObservedAt = sample.observedAt;
           _state = _state.copyWith(
             driverLocation: LatLng(sample.latitude, sample.longitude),
@@ -401,6 +511,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
           );
           notifyListeners();
           if (_state.registered && (!secureMode || _state.locationSharing)) {
+            final session = _participationId;
             try {
               await _api.updateVehicleLocation(
                 host: _backendHost,
@@ -411,8 +522,16 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
                 speedKmh: sample.speedKmh,
                 locationSharing: _state.locationSharing,
                 observedAt: sample.observedAt,
+                participationId: session,
               );
             } catch (e) {
+              if (secureMode &&
+                  session == _participationId &&
+                  e is DriverApiException &&
+                  e.sessionRejected) {
+                await _leaveSecureParticipation();
+                return;
+              }
               _errorMessage = 'Location sync failed: $e';
               notifyListeners();
             }
@@ -420,11 +539,16 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
         },
         onError: (msg) {
           _liveGpsEnabled = false;
+          if (secureMode) unawaited(_leaveSecureParticipation());
           _errorMessage = msg;
           notifyListeners();
         },
       );
     } else {
+      if (secureMode) {
+        await _leaveSecureParticipation();
+        return;
+      }
       await _location.stopTracking();
       _liveGpsEnabled = false;
       notifyListeners();
@@ -433,14 +557,19 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> toggleShareLocation(bool share) async {
     if (secureMode) {
-      _state = _state.copyWith(locationSharing: share, registered: false);
-      _invalidateGuidance(
-        'UNAVAILABLE',
-        share
-            ? 'Connect again with a fresh location fix.'
-            : 'Location sharing paused. No live guidance.',
-      );
-      notifyListeners();
+      if (share && _busy) return;
+      if (!share) {
+        await _leaveSecureParticipation();
+      } else {
+        if (leavePending) await _retryLeave();
+        if (leavePending || _leaving) return;
+        _state = _state.copyWith(locationSharing: true, registered: false);
+        _invalidateGuidance(
+          'UNAVAILABLE',
+          'Enable GPS and connect to join ELMS.',
+        );
+        notifyListeners();
+      }
       return;
     }
     _state = _state.copyWith(locationSharing: share);
@@ -460,6 +589,55 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
       );
     } catch (e) {
       _errorMessage = 'Failed to update location sharing preference: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> _leaveSecureParticipation() async {
+    final session = _participationId;
+    _participationId = null;
+    if (session != null) _pendingLeaveId = session;
+    _liveGpsEnabled = false;
+    _lastGpsObservedAt = null;
+    _state = _state.copyWith(locationSharing: false, registered: false);
+    _invalidateGuidance(
+      'OPTED_OUT',
+      'No live alerts. Join again only if you choose.',
+    );
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    if (_pendingLeaveId != null)
+      await prefs.setString(_prefPendingLeaveKey, _pendingLeaveId!);
+    await prefs.remove(participationPreferenceKey);
+    await _location.stopTracking();
+    await _push.clearAlerts();
+    await _retryLeave();
+  }
+
+  Future<void> retryOptOut() => _retryLeave();
+
+  Future<void> _retryLeave() async {
+    final pending = _pendingLeaveId;
+    if (pending == null || _leaving) return;
+    _leaving = true;
+    try {
+      final result = await _api.leaveParticipation(
+        host: _backendHost,
+        vehicleId: _state.vehicleId,
+        participationId: pending,
+      );
+      if (result['status'] != 'revoked')
+        throw StateError('Participation revocation not confirmed.');
+      if (_pendingLeaveId == pending) {
+        _pendingLeaveId = null;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(_prefPendingLeaveKey);
+      }
+      _errorMessage = null;
+    } catch (_) {
+      _errorMessage = 'Location stopped locally. Server confirmation pending; retry when online.';
+    } finally {
+      _leaving = false;
       notifyListeners();
     }
   }
@@ -518,9 +696,20 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     final event = msg['event'] as String? ?? '';
     final payload = msg['payload'] as Map<String, dynamic>? ?? {};
 
+    if (event == 'PARTICIPATION_ENDED' &&
+        secureMode &&
+        payload['participation_id'] == _participationId &&
+        _participationId != null) {
+      unawaited(_leaveSecureParticipation());
+      return;
+    }
     if (event == 'TARGETED_ALERT' || event == 'DRIVER_TELEMETRY_UPDATE') {
       if (msg['vehicle_id'] != _state.vehicleId) return;
-      if (secureMode && (payload['is_simulated'] == true || !_state.registered))
+      if (secureMode &&
+          (payload['is_simulated'] == true ||
+              !_state.registered ||
+              _participationId == null ||
+              payload['participation_id'] != _participationId))
         return;
       if (!_state.registered && payload['is_simulated'] != true) return;
       final eventAt = DateTime.tryParse(msg['timestamp']?.toString() ?? '');
@@ -650,9 +839,13 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
           _lastAlertIdSpoken = alertId;
           _audioHaptic.triggerForAction(action);
           _push.notify(
-            title: 'ELMS Alert ($emergencyId)',
+            title: multiple
+                ? 'ELMS · Multiple emergency vehicles'
+                : 'ELMS Alert ($emergencyId)',
             body: action.replaceAll('_', ' '),
             validUntil: deadline,
+            participationId: _participationId,
+            vehicleId: _state.vehicleId,
           );
         }
 
