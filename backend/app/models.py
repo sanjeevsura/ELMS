@@ -185,6 +185,7 @@ class VehicleRegisterRequest(BaseModel):
     heading: float = Field(default=0.0)
     speed_kmh: float = Field(default=0.0, ge=0.0)
     vehicle_type: str = Field(default="CAR", max_length=32)
+    client_timestamp: Optional[str] = None
     location_sharing: bool = True
     is_simulated: bool = False
 

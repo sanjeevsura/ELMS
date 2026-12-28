@@ -443,3 +443,74 @@ async def test_simulation_scoring_and_cleanup_exclude_real_vehicles(isolated_db)
         real = await isolated_db.db.vehicles.find_one({"vehicle_id": "REAL_OUTSIDE_DEMO"})
         assert real["last_dispatched_action"] == "GENERAL_WARNING"
         assert real["is_simulated"] is False
+
+
+@pytest.mark.asyncio
+async def test_stale_vehicle_excluded_from_new_alerts_and_nearby(isolated_db):
+    from datetime import timedelta
+    from app.utils.time_utils import utc_iso, utc_now
+
+    with TestClient(app) as client:
+        lat, lon = destination_point(12.9716, 77.5946, 90.0, 120.0)
+        position = {"latitude": lat, "longitude": lon, "heading": 90.0, "speed_kmh": 30.0}
+        assert client.post("/api/vehicles/register", json={"vehicle_id": "STALE", **position}).status_code == 200
+        await isolated_db.db.vehicles.update_one({"vehicle_id": "STALE"}, {
+            "$set": {"last_seen": utc_iso(utc_now() - timedelta(minutes=5))},
+        })
+        # A fresh push token must not make an old GPS observation fresh.
+        assert client.post("/api/vehicles/STALE/fcm-token", json={"fcm_token": "synthetic-token"}).status_code == 200
+        nearby = client.get("/api/vehicles/nearby", params={"latitude": lat, "longitude": lon})
+        assert nearby.json()["count"] == 0
+        mission = client.post("/api/emergency/start", json={
+            "emergency_id": "FRESHNESS_TEST", "latitude": 12.9716, "longitude": 77.5946,
+            "heading": 90.0, "speed_kmh": 54.0,
+        })
+        assert mission.status_code == 200
+        assert await isolated_db.db.alerts.count_documents({"vehicle_id": "STALE"}) == 0
+        # A new valid location restores eligibility.
+        assert client.post("/api/vehicles/STALE/location", json=position).status_code == 200
+        assert client.post("/api/emergency/FRESHNESS_TEST/update", json={
+            "latitude": 12.9716, "longitude": 77.5946, "heading": 90.0, "speed_kmh": 54.0,
+        }).status_code == 200
+        assert await isolated_db.db.alerts.count_documents({"vehicle_id": "STALE"}) == 1
+
+
+@pytest.mark.asyncio
+async def test_delayed_and_future_telemetry_is_rejected(isolated_db):
+    from datetime import timedelta
+    from app.utils.time_utils import utc_iso, utc_now
+
+    position = {"latitude": 12.9716, "longitude": 77.5946, "heading": 90.0, "speed_kmh": 54.0}
+    with TestClient(app) as client:
+        assert client.post("/api/vehicles/register", json={"vehicle_id": "CLOCK", **position}).status_code == 200
+        assert client.post("/api/emergency/start", json={"emergency_id": "CLOCK_MISSION", **position}).status_code == 200
+        previous = await isolated_db.db.vehicles.find_one({"vehicle_id": "CLOCK"})
+        for timestamp in (utc_iso(utc_now() - timedelta(minutes=5)), utc_iso(utc_now() + timedelta(minutes=5)), "invalid"):
+            payload = {**position, "client_timestamp": timestamp}
+            assert client.post("/api/vehicles/CLOCK/location", json=payload).status_code == 400
+            assert client.post("/api/emergency/CLOCK_MISSION/update", json=payload).status_code == 400
+        after = await isolated_db.db.vehicles.find_one({"vehicle_id": "CLOCK"})
+        assert previous["last_seen"] == after["last_seen"]
+        assert previous["location"] == after["location"]
+        valid = {**position, "client_timestamp": utc_iso()}
+        assert client.post("/api/vehicles/CLOCK/location", json=valid).status_code == 200
+        assert client.post("/api/emergency/CLOCK_MISSION/update", json=valid).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_recent_receipt_does_not_hide_stale_observation(isolated_db):
+    from datetime import timedelta
+    from app.utils.time_utils import utc_iso, utc_now
+
+    with TestClient(app) as client:
+        position = {"latitude": 12.9716, "longitude": 77.5946, "heading": 90.0}
+        registration = client.post("/api/vehicles/register", json={
+            "vehicle_id": "OLD_FIX", **position, "client_timestamp": utc_iso(utc_now() - timedelta(seconds=10)),
+        })
+        assert registration.status_code == 200
+        assert registration.json()["vehicle"]["location_observed_at"] < registration.json()["vehicle"]["last_seen"]
+        await isolated_db.db.vehicles.update_one({"vehicle_id": "OLD_FIX"}, {
+            "$set": {"location_observed_at": utc_iso(utc_now() - timedelta(minutes=1))},
+        })
+        nearby = client.get("/api/vehicles/nearby", params={"latitude": 12.9716, "longitude": 77.5946})
+        assert nearby.json()["count"] == 0
