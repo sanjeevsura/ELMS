@@ -380,6 +380,20 @@ class CorridorDecisionEngine:
                 safety_status = SafetyStatus.CLEAR
                 reason = "Vehicle is behind the predicted corridor origin; no forward obstruction advisory."
 
+            # A prediction ending at the destination is finite. Do not
+            # direct a vehicle to change lanes beyond its endpoint.
+            elif corridor.prediction_distance_m <= 1.0 or long_m > corridor.prediction_distance_m + 1.0:
+                scores = ComponentScores(proximity_score=0.0, spatial_score=0.0, eta_score=0.0)
+                s_obs = 0.0
+                if dist_m <= D_GEN:
+                    action = ActionType.GENERAL_WARNING
+                    safety_status = SafetyStatus.BEYOND_PREDICTION
+                    reason = "Nearby emergency vehicle; outside the finite predicted path. Check surroundings."
+                else:
+                    action = ActionType.NO_ALERT
+                    safety_status = SafetyStatus.OUT_OF_RANGE
+                    reason = "Outside the predicted path and general warning radius."
+
             # Filter 3: Privacy fallback (consenting limited-sharing participant within 400m)
             elif not veh.location_sharing and dist_m <= D_GEN:
                 scores, s_obs = self.compute_component_scores(dist_m, abs_lat_m, eta_sec)
@@ -435,13 +449,13 @@ class CorridorDecisionEngine:
                         action = ActionType.MOVE_LEFT_WHEN_SAFE
                         reason = (
                             f"Obstruction S_obs={s_obs:.1f} >= {S_TH:.0f} within {dist_m:.1f}m; "
-                            "left lateral corridor exit is clear."
+                            "left side appears unoccupied by participating vehicles; move only when safe."
                         )
                     elif safer_side == "RIGHT":
                         action = ActionType.MOVE_RIGHT_WHEN_SAFE
                         reason = (
                             f"Obstruction S_obs={s_obs:.1f} >= {S_TH:.0f} within {dist_m:.1f}m; "
-                            "right lateral corridor exit is clear."
+                            "right side appears unoccupied by participating vehicles; move only when safe."
                         )
                     else:
                         action = ActionType.SLOW_DOWN_AND_KEEP_CLEAR
@@ -465,7 +479,7 @@ class CorridorDecisionEngine:
                     safety_status = SafetyStatus.CLEAR
                     reason = (
                         f"Non-obstructing (dist={dist_m:.1f}m, lateral={abs_lat_m:.1f}m, "
-                        f"S_obs={s_obs:.1f}); path clear."
+                        f"S_obs={s_obs:.1f}); no directional advisory indicated."
                     )
 
             action_changed = action != veh.last_dispatched_action

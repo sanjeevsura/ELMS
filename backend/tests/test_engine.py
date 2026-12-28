@@ -218,3 +218,37 @@ def test_vehicle_behind_corridor_is_not_directed_to_change_lane():
     assert result.assigned_action == ActionType.NO_ALERT
     assert result.obstruction_score == 0.0
     assert result.action_changed is True
+
+def test_destination_shortens_prediction_and_beyond_endpoint_never_directs_lane_change():
+    from app.models import LatLonPoint
+    eng = CorridorDecisionEngine()
+    lat, lon = 12.9716, 77.5946
+    dest_lat, dest_lon = destination_point(lat, lon, 90, 80)
+    corridor = eng.predict_corridor(emergency_id="DEST", emergency_type=EmergencyType.AMBULANCE,
+        raw_lat=lat, raw_lon=lon, heading=90, speed_kmh=54,
+        destination=LatLonPoint(latitude=dest_lat,longitude=dest_lon))
+    assert corridor.prediction_distance_m == pytest.approx(80,abs=0.5)
+    beyond_lat,beyond_lon=destination_point(lat,lon,90,150)
+    evaluations,_=eng.evaluate_vehicles(corridor,[VehicleInput("BEYOND",beyond_lat,beyond_lon,90,25,True,ActionType.MOVE_LEFT_WHEN_SAFE)])
+    evaluation=evaluations[0]
+    assert evaluation.longitudinal_m > corridor.prediction_distance_m
+    assert evaluation.assigned_action == ActionType.GENERAL_WARNING
+    assert evaluation.safety_status.value == "BEYOND_PREDICTION"
+    assert evaluation.obstruction_score == 0
+
+def test_at_destination_degenerate_path_never_invents_directional_advisory():
+    from app.models import LatLonPoint
+    eng = CorridorDecisionEngine()
+    lat,lon=12.9716,77.5946
+    corridor=eng.predict_corridor(emergency_id="ARRIVAL",emergency_type=EmergencyType.AMBULANCE,
+        raw_lat=lat,raw_lon=lon,heading=90,speed_kmh=0,destination=LatLonPoint(latitude=lat,longitude=lon))
+    assert corridor.prediction_distance_m == 0
+    ahead_lat,ahead_lon=destination_point(lat,lon,90,100)
+    behind_lat,behind_lon=destination_point(lat,lon,270,100)
+    results,_=eng.evaluate_vehicles(corridor,[
+        VehicleInput("AHEAD",ahead_lat,ahead_lon,90,25,True,ActionType.NO_ALERT),
+        VehicleInput("BEHIND",behind_lat,behind_lon,90,25,True,ActionType.NO_ALERT),
+    ])
+    assert results[0].assigned_action == ActionType.GENERAL_WARNING
+    assert results[1].assigned_action == ActionType.NO_ALERT
+    assert results[1].longitudinal_m < 0

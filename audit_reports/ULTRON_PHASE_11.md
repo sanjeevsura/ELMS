@@ -1,0 +1,13 @@
+# Phase 11 — Stationary GPS, destination input, finite corridor, repeatable APK builds
+
+## Implemented
+- Android Gradle Plugin 9.1.1 for both apps, pinned Gradle 9.3.1 distribution checksum. The previous native build reached project configuration but Flutter explicitly rejected AGP 9.1.0. Prepared a same-repository pull-request CI workflow on standard public-repository hosted runners (read-only checkout, no secrets, no deployment, one-day artifact retention). Workflow runs analysis and tests, builds arm64 release-mode debug-signed artifacts, and verifies signature, package name and SHA-256.
+- Zero movement filter, Android one-second requested interval, quiet-stream fresh position request, a timestamp/receipt gate preventing duplicate/stale/future observations or bursts, cancellation generation, and one in-flight location sync per app. No repeated last-known fix is treated as new.
+- Optional parked mission destination: choose a pin or enter bounded finite coordinates. Manual entry remains available if map tiles fail. Locked vehicle ID and type selection retained. The chosen destination is passed to the existing backend engine, restored from authorized mission state, and displayed as a destination flag, not a route.
+- Corrected geometric projection beyond a finite endpoint and the degenerate all-identical waypoint case. Beyond-end vehicles are never given directional lane instructions; nearby general cautions remain possible. Reworded backend reasoning to avoid a claim that a road or lateral side is clear.
+
+## Verification
+- Backend isolated suite: 40 tests passed, including new finite endpoint, zero-distance arrival, and destination REST persistence/validation tests. Prior safety/auth/revocation/pause/expiry regressions pass.
+- Flutter 3.50.4 / Dart 3.14.4: 19 driver and 18 emergency tests passed; analyzer no errors or warnings (informational lints/deprecation only). New tests cover stationary observation acceptance, rejecting repeated/stale/future observations, rate bound, Android zero distance filter, optional destination validation and API serialization, and manual picker confirmation when map load fails. Total: 77 automated tests. Real device heading and OS background sampling remain unverified.
+- Android build: AGP compatibility configured; no APK claim until a successful signed artifact. Cloud SDK/cache was reprovisioned and downloads resumed with verified checksum. CI workflow is a proposed repeatable build, not a completed run.
+- Stationary sampling, real GPS heading and accuracy, Android background execution, true Firebase delivery, MongoDB and field safety require actual device/operational testing.

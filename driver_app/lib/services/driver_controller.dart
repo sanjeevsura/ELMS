@@ -100,7 +100,12 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
   DateTime? _guidanceDeadline;
   Timer? _guidanceTimer;
   DateTime? _lastGpsObservedAt;
-  bool get hasKnownLocation => !secureMode || _lastGpsObservedAt != null;
+  bool _locationSyncInFlight = false;
+  bool get hasKnownLocation =>
+      !secureMode ||
+      (_lastGpsObservedAt != null &&
+          DateTime.now().toUtc().difference(_lastGpsObservedAt!) <=
+              const Duration(seconds: 15));
 
   Future<void> initialize() async {
     WidgetsBinding.instance.addObserver(this);
@@ -511,7 +516,10 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
             heading: sample.heading,
           );
           notifyListeners();
-          if (_state.registered && (!secureMode || _state.locationSharing)) {
+          if (_state.registered &&
+              (!_locationSyncInFlight) &&
+              (!secureMode || _state.locationSharing)) {
+            _locationSyncInFlight = true;
             final session = _participationId;
             try {
               await _api.updateVehicleLocation(
@@ -535,6 +543,8 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
               }
               _errorMessage = 'Location sync failed: $e';
               notifyListeners();
+            } finally {
+              _locationSyncInFlight = false;
             }
           }
         },

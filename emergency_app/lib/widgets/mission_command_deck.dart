@@ -98,7 +98,7 @@ class MissionCommandDeck extends StatelessWidget {
                             const SizedBox(height: 1),
                             Text(
                               active
-                                  ? '${corridor.emergencyId}  ·  ${controller.emergencyType.apiValue}  ·  ${_formatDuration(controller.missionElapsed)}'
+                                  ? '${corridor.emergencyId}  ·  ${controller.emergencyType.apiValue}  ·  ${_formatDuration(controller.missionElapsed)}${controller.missionDestination != null ? ' · DEST' : ''}'
                                   : '${corridor.emergencyId}  ·  Backend: ${controller.wsStatus == WsConnectionStatus.connected ? "Connected" : "Offline"}  ·  GPS: ${controller.gpsStatus.available ? "Available" : controller.gpsStatus.permissionLabel}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
