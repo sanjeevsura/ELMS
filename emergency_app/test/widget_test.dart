@@ -272,6 +272,11 @@ void main() {
       final stamp = DateTime.now().toUtc();
       final api = EmergencyApiClient(
         httpClient: MockClient((req) async {
+          if (req.url.path.endsWith('/profile'))
+            return http.Response(
+              '{"emergency_id":"AMB001","emergency_type":"AMBULANCE"}',
+              200,
+            );
           if (req.url.path == '/health')
             return http.Response(
               '{"authentication_required":true,"database":{"connected":true}}',
@@ -405,6 +410,11 @@ void main() {
       final stamp = DateTime.now().toUtc();
       final api = EmergencyApiClient(
         httpClient: MockClient((req) async {
+          if (req.url.path.endsWith('/profile'))
+            return http.Response(
+              '{"emergency_id":"AMB001","emergency_type":"AMBULANCE"}',
+              200,
+            );
           if (req.url.path == '/health')
             return http.Response(
               '{"authentication_required":true,"database":{"connected":true}}',

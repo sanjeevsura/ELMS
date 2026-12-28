@@ -24,15 +24,11 @@ logger = logging.getLogger(__name__)
 
 def _action_human_text(action: str, distance_m: Any, eta_s: Any) -> str:
     dist_txt = f"{float(distance_m):.0f}m" if distance_m is not None else "nearby"
-    eta_txt = f"{float(eta_s):.0f}s" if eta_s is not None else "--"
-    labels = {
-        "MOVE_LEFT_WHEN_SAFE": f"Move left when safe · {dist_txt} (ETA {eta_txt})",
-        "MOVE_RIGHT_WHEN_SAFE": f"Move right when safe · {dist_txt} (ETA {eta_txt})",
-        "SLOW_DOWN_AND_KEEP_CLEAR": f"Slow down & keep clear · {dist_txt} (ETA {eta_txt})",
-        "STAY_IN_LANE": f"Hold lane — emergency passing adjacent ({dist_txt})",
-        "GENERAL_WARNING": f"Emergency vehicle within {dist_txt} — check surroundings",
-    }
-    return labels.get(action, f"ELMS Alert: {action}")
+    if action == "NO_ALERT":
+        return "No active ELMS advisory."
+    if action == "SLOW_DOWN_AND_KEEP_CLEAR":
+        return f"Emergency vehicle very close ({dist_txt}). Check surroundings; give way only when safe."
+    return f"Emergency vehicle nearby ({dist_txt}). Check surroundings; give way only when safe."
 
 
 class NotificationService:
@@ -202,7 +198,11 @@ class NotificationService:
                 f"{float(obstruction_score):.2f}" if obstruction_score is not None else "0.0"
             ),
             "alert_id": alert_id,
+            "event_timestamp": str(payload.get("timestamp") or ""),
             "safety_status": str(inner.get("safety_status") or ""),
+            "emergency_type": "UNKNOWN" if multiple else str(inner.get("emergency_type") or "UNKNOWN"),
+            "participant_mode": str(inner.get("participant_mode") or "DRIVER"),
+            "source_direction": "UNKNOWN" if multiple else str(inner.get("source_direction") or "UNKNOWN"),
             "reason": str(inner.get("reason") or ""),
         }
 
@@ -212,19 +212,12 @@ class NotificationService:
         msg = messaging.Message(
             token=device_token,
             data=data_fields,
-            notification=None if session else messaging.Notification(
-                title="ELMS: Multiple emergency vehicles" if multiple else f"ELMS {emergency_id}: {action.replace('_', ' ')}",
-                body="Check surroundings and keep clear only when safe." if multiple else _action_human_text(action, distance_m, eta_s),
-            ),
+            # Data-only for every session. The application must validate fresh
+            # consent and alert lifetime before presenting a notification.
+            notification=None,
             android=messaging.AndroidConfig(
                 priority="high",
                 ttl=timedelta(seconds=ttl_seconds),
-                notification=None if session else messaging.AndroidNotification(
-                    channel_id=self.CRITICAL_CHANNEL_ID,
-                    priority="max",
-                    default_sound=True,
-                    default_vibrate_timings=True,
-                ),
             ),
         )
 

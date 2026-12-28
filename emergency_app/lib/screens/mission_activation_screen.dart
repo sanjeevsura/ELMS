@@ -29,6 +29,12 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
         initial: _destination,
         currentPosition: widget.controller.freshDevicePosition,
         requestCurrentPosition: widget.controller.lookupDevicePosition,
+        stationSearch: switch (widget.controller.assignedEmergencyType ??
+            _selectedType) {
+          EmergencyType.fire => "fire stations",
+          EmergencyType.police => "police stations",
+          _ => null,
+        },
       ),
     );
     if (mounted && selected != null) setState(() => _destination = selected);
@@ -59,6 +65,9 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
   @override
   Widget build(BuildContext context) {
     final vehicleId = widget.controller.corridor.emergencyId;
+    final assigned = widget.controller.assignedEmergencyType;
+    final secure = widget.controller.secureMode;
+    final missionType = assigned ?? _selectedType;
 
     return Scaffold(
       backgroundColor: HudColors.background,
@@ -208,7 +217,11 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                         ),
                         onPressed: _submitting ? null : _chooseDestination,
                         icon: const Icon(Icons.search),
-                        label: const Text('Search place or nearby hospital'),
+                        label: Text(
+                          missionType == EmergencyType.ambulance
+                              ? 'Search place or nearby hospital'
+                              : 'Search incident / response place',
+                        ),
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -241,15 +254,30 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                     ),
                     const SizedBox(height: 10),
 
-                    for (final type in EmergencyType.values) ...[
+                    for (final type
+                        in (secure && assigned != null
+                            ? [assigned]
+                            : secure
+                            ? <EmergencyType>[]
+                            : EmergencyType.values)) ...[
                       _MissionTypeOptionCard(
                         type: type,
-                        selected: _selectedType == type,
-                        onTap: () => setState(() => _selectedType = type),
+                        selected: missionType == type,
+                        onTap: () {
+                          if (!secure) setState(() => _selectedType = type);
+                        },
                       ),
                       const SizedBox(height: 10),
                     ],
 
+                    if (secure && assigned == null)
+                      const Text(
+                        'Pair a provisioned vehicle ID to load its assigned emergency category.',
+                      ),
+                    if (secure && assigned != null)
+                      const Text(
+                        'Category verified from your assigned vehicle ID.',
+                      ),
                     const SizedBox(height: 10),
 
                     // Optional, parked-only research destination input.
@@ -284,9 +312,16 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    const Text(
-                                      'Destination · optional',
-                                      style: TextStyle(
+                                    Text(
+                                      switch (missionType) {
+                                        EmergencyType.ambulance =>
+                                          'Patient pickup / hospital',
+                                        EmergencyType.fire =>
+                                          'Fire / rescue incident',
+                                        EmergencyType.police =>
+                                          'Police response location',
+                                      },
+                                      style: const TextStyle(
                                         fontWeight: FontWeight.w800,
                                         fontSize: 14,
                                         color: HudColors.textPrimary,
@@ -331,7 +366,14 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                               icon: const Icon(Icons.location_on_outlined),
                               label: Text(
                                 _destination == null
-                                    ? 'Choose destination'
+                                    ? switch (missionType) {
+                                        EmergencyType.ambulance =>
+                                          'Search hospital or pickup',
+                                        EmergencyType.fire =>
+                                          'Search incident location',
+                                        EmergencyType.police =>
+                                          'Search response location',
+                                      }
                                     : 'Change destination',
                               ),
                             ),
@@ -389,9 +431,9 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                                 ),
                               ),
                               Text(
-                                _selectedType.apiValue,
+                                missionType.apiValue,
                                 style: HudTextStyles.monoMd.copyWith(
-                                  color: _colorForType(_selectedType),
+                                  color: _colorForType(missionType),
                                   fontSize: 13,
                                 ),
                               ),

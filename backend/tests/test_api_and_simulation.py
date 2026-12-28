@@ -266,7 +266,8 @@ async def test_websocket_targeted_routing_and_ping(isolated_db):
 
 
 @pytest.mark.asyncio
-async def test_fcm_token_endpoint_and_high_priority_dispatch_metrics(isolated_db, monkeypatch):
+@pytest.mark.parametrize("emergency_type", ["AMBULANCE", "FIRE", "POLICE"])
+async def test_fcm_token_endpoint_and_high_priority_dispatch_metrics(isolated_db, monkeypatch, emergency_type):
     from app.services.corridor_service import corridor_service
     from firebase_admin import messaging
 
@@ -312,7 +313,7 @@ async def test_fcm_token_endpoint_and_high_priority_dispatch_metrics(isolated_db
                 "/api/emergency/start",
                 json={
                     "emergency_id": "AMB001",
-                    "emergency_type": "AMBULANCE",
+                    "emergency_type": emergency_type,
                     "latitude": 12.9716,
                     "longitude": 77.5946,
                     "heading": 90.0,
@@ -327,7 +328,9 @@ async def test_fcm_token_endpoint_and_high_priority_dispatch_metrics(isolated_db
             assert dispatched.android.priority == "high"
             assert 0 < dispatched.android.ttl.total_seconds() <= 15
             assert dispatched.data["guidance_valid_until"].endswith("Z")
-            assert dispatched.android.notification.channel_id == "elms_critical_alerts"
+            assert dispatched.notification is None and dispatched.android.notification is None
+            assert dispatched.data["emergency_type"] == emergency_type
+            assert dispatched.data["source_direction"] == "BEHIND"
             assert dispatched.data["emergency_id"] == "AMB001"
             assert dispatched.data["action"] in {"MOVE_LEFT_WHEN_SAFE", "MOVE_RIGHT_WHEN_SAFE"}
             assert "distance_m" in dispatched.data

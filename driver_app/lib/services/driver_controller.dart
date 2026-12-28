@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/driver_models.dart';
+import '../models/road_advisory.dart';
 import 'audio_haptic_service.dart';
 import 'driver_api_client.dart';
 import 'driver_location_service.dart';
@@ -88,6 +89,39 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
 
   bool get soundEnabled => _audioHaptic.soundEnabled;
   bool get hapticsEnabled => _audioHaptic.hapticsEnabled;
+  String get alertLanguage => _audioHaptic.languageCode;
+  bool get citizenMode => _state.citizenMode;
+  Future<void> setCitizenMode(bool enabled) async {
+    if (_state.registered || _busy || _leaving || !canConfigureWhileParked)
+      return;
+    _state = _state.copyWith(citizenMode: enabled);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('elms_citizen_mode', enabled);
+    notifyListeners();
+  }
+
+  bool get canConfigureWhileParked =>
+      !_state.isActionable &&
+      (!_state.registered || (hasKnownLocation && _state.speedKmh <= 3));
+
+  Future<bool> previewVoice(
+    String language, {
+    String vehicleType = "AMBULANCE",
+  }) async {
+    if (!canConfigureWhileParked) return false;
+    return _audioHaptic.preview(
+      language,
+      vehicleType: vehicleType,
+      citizen: citizenMode,
+    );
+  }
+
+  bool _claimAlert(String? id) {
+    if (id == null || id.isEmpty || !_presentedAlerts.add(id)) return false;
+    if (_presentedAlerts.length > 64)
+      _presentedAlerts.remove(_presentedAlerts.first);
+    return true;
+  }
 
   DriverGuidanceState _state = DriverGuidanceState.initial();
   DriverGuidanceState get state => _state;
@@ -95,8 +129,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
   List<DriverAlertEntry> _history = const [];
   List<DriverAlertEntry> get history => _history;
 
-  String _lastSpokenAction = 'NO_ALERT';
-  String? _lastAlertIdSpoken;
+  final Set<String> _presentedAlerts = <String>{};
   DateTime? _lastGuidanceEventAt;
   DateTime? _guidanceDeadline;
   Timer? _guidanceTimer;
@@ -118,6 +151,8 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     final savedVehicleId = prefs.getString(_prefVehicleIdKey) ?? 'V102';
     _audioHaptic.soundEnabled = prefs.getBool(_prefSoundKey) ?? true;
     _audioHaptic.hapticsEnabled = prefs.getBool(_prefHapticsKey) ?? true;
+    _audioHaptic.languageCode =
+        prefs.getString(alertLanguagePreference) ?? 'en';
 
     final rawHistory = prefs.getString(_prefHistoryKey);
     if (rawHistory != null && rawHistory.isNotEmpty) {
@@ -137,6 +172,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     await prefs.remove(participationPreferenceKey);
     _state = _state.copyWith(
       vehicleId: savedVehicleId,
+      citizenMode: prefs.getBool("elms_citizen_mode") ?? false,
       locationSharing: !secureMode,
     );
     if (secureMode)
@@ -170,25 +206,42 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     _fcmFgSub = _push.foregroundAlerts.listen((data) {
       final action = data['action']?.toString() ?? 'NO_ALERT';
       final deadline = parseGuidanceDeadline(data['guidance_valid_until']);
+      final eventAt = DateTime.tryParse(
+        data['event_timestamp']?.toString() ?? '',
+      );
       if (deadline == null ||
+          eventAt == null ||
+          !eventAt.isUtc ||
+          (_lastGuidanceEventAt != null &&
+              eventAt.isBefore(_lastGuidanceEventAt!)) ||
           data['vehicle_id'] != _state.vehicleId ||
           !_state.registered ||
+          !_state.locationSharing ||
           (secureMode &&
               (_participationId == null ||
-                  data['participation_id'] != _participationId))) {
+                  data['participation_id'] != _participationId)))
         return;
-      }
-      final alertId = data['alert_id']?.toString();
-      if (action != 'NO_ALERT' &&
-          (alertId != _lastAlertIdSpoken || action != _lastSpokenAction)) {
-        _lastSpokenAction = action;
-        _lastAlertIdSpoken = alertId;
-        _audioHaptic.triggerForAction(action);
+      final advisory = RoadAdvisory(
+        action: action,
+        vehicleType: data['emergency_type']?.toString() ?? 'UNKNOWN',
+        direction: data['source_direction']?.toString() ?? 'UNKNOWN',
+        multiple: data['safety_status'] == 'MULTIPLE_EMERGENCIES',
+        citizen: citizenMode,
+      );
+      final id = data['alert_id']?.toString();
+      if (advisory.actionable && _claimAlert(id)) {
+        _audioHaptic.triggerForAction(
+          action,
+          direction: advisory.direction,
+          vehicleType: advisory.vehicleType,
+          multiple: advisory.multiple,
+          citizen: advisory.citizen,
+          deadline: deadline,
+        );
         _push.notify(
-          title: data['safety_status'] == 'MULTIPLE_EMERGENCIES'
-              ? 'ELMS · Multiple emergency vehicles'
-              : "ELMS Alert (${data['emergency_id'] ?? 'nearby'})",
-          body: action.replaceAll('_', ' '),
+          title: 'ELMS · ${advisory.typeLabel}',
+          body: advisory.notificationBody,
+          alertId: id,
           validUntil: deadline,
           participationId: _participationId,
           vehicleId: _state.vehicleId,
@@ -344,12 +397,17 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> setAudioHapticSettings({
     required bool sound,
     required bool haptics,
+    String? language,
   }) async {
     _audioHaptic.soundEnabled = sound;
     _audioHaptic.hapticsEnabled = haptics;
+    if (language != null && RoadAdvisory.languages.containsKey(language))
+      _audioHaptic.languageCode = language;
+    if (!sound || !haptics) await _audioHaptic.stopGuidance();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefSoundKey, sound);
     await prefs.setBool(_prefHapticsKey, haptics);
+    await prefs.setString(alertLanguagePreference, _audioHaptic.languageCode);
     notifyListeners();
   }
 
@@ -450,6 +508,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
         speedKmh: speed,
         locationSharing: _state.locationSharing,
         fcmToken: _push.currentToken,
+        citizenMode: citizenMode,
         observedAt: observedAt,
         participationId: session,
       );
@@ -555,6 +614,12 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> toggleLiveGps(bool enabled) async {
     _errorMessage = null;
     if (enabled) {
+      if (secureMode && (!_state.locationSharing || !secureReady)) {
+        _errorMessage = 'Pair and explicitly opt in before enabling live GPS.';
+        notifyListeners();
+        return;
+      }
+      _location.keepRunningInBackground = secureMode && _state.locationSharing;
       _liveGpsEnabled = true;
       _lastGpsObservedAt = null;
       _lastDeviceFix = null;
@@ -642,6 +707,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     _state = _state.copyWith(locationSharing: share);
+    if (!share) _invalidateGuidance('OPTED_OUT', 'Location sharing stopped.');
     _errorMessage = null;
     notifyListeners();
 
@@ -790,7 +856,9 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
               _participationId == null ||
               payload['participation_id'] != _participationId))
         return;
-      if (!_state.registered && payload['is_simulated'] != true) return;
+      if (!_state.locationSharing ||
+          (!_state.registered && payload['is_simulated'] != true))
+        return;
       final eventAt = DateTime.tryParse(msg['timestamp']?.toString() ?? '');
       if (eventAt == null ||
           !eventAt.isUtc ||
@@ -883,6 +951,8 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
           : _state.heading;
 
       _state = _state.copyWith(
+        emergencyType: payload['emergency_type'] as String? ?? "UNKNOWN",
+        sourceDirection: payload['source_direction'] as String? ?? "UNKNOWN",
         activeEmergencyId: emergencyId,
         activeAlertId: alertId ?? _state.activeAlertId,
         driverLocation: updatedDriverLatLng,
@@ -909,19 +979,33 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
       );
 
       if (action == 'NO_ALERT') {
-        _lastSpokenAction = 'NO_ALERT';
+        unawaited(_audioHaptic.stopGuidance());
+        unawaited(_push.clearAlerts());
       }
 
       if (isNewActiveAlert) {
-        if (alertId != _lastAlertIdSpoken || action != _lastSpokenAction) {
-          _lastSpokenAction = action;
-          _lastAlertIdSpoken = alertId;
-          _audioHaptic.triggerForAction(action);
+        final advisory = RoadAdvisory(
+          action: action,
+          vehicleType: _state.emergencyType,
+          direction: _state.sourceDirection,
+          multiple: multiple,
+          citizen: citizenMode,
+        );
+        // The same server alert may arrive by both WebSocket and FCM.
+        // Never announce twice within this process, even after a reconnect.
+        if (_claimAlert(alertId)) {
+          _audioHaptic.triggerForAction(
+            action,
+            direction: advisory.direction,
+            vehicleType: advisory.vehicleType,
+            multiple: multiple,
+            citizen: advisory.citizen,
+            deadline: deadline,
+          );
           _push.notify(
-            title: multiple
-                ? 'ELMS · Multiple emergency vehicles'
-                : 'ELMS Alert ($emergencyId)',
-            body: action.replaceAll('_', ' '),
+            title: 'ELMS · ${advisory.typeLabel}',
+            body: advisory.notificationBody,
+            alertId: alertId,
             validUntil: deadline,
             participationId: _participationId,
             vehicleId: _state.vehicleId,
@@ -931,6 +1015,8 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
         final newEntry = DriverAlertEntry(
           alertId: alertId ?? 'WS-${DateTime.now().millisecondsSinceEpoch}',
           emergencyId: emergencyId,
+          emergencyType: _state.emergencyType,
+          sourceDirection: _state.sourceDirection,
           action: action,
           distanceM: _state.distanceM,
           etaSeconds: _state.etaSeconds,
@@ -975,7 +1061,7 @@ class DriverController extends ChangeNotifier with WidgetsBindingObserver {
     _guidanceTimer?.cancel();
     _guidanceTimer = null;
     _guidanceDeadline = null;
-    _lastSpokenAction = 'NO_ALERT';
+    unawaited(_push.clearAlerts());
     _audioHaptic.stopGuidance();
     _state = _state.copyWith(
       guidanceStatus: status,

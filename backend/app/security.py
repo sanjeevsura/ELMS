@@ -17,6 +17,7 @@ from typing import Annotated
 from fastapi import Header, HTTPException
 
 from app.config import get_settings
+from app.models import EmergencyType
 
 ROLES = {"driver", "emergency", "operator"}
 DIGEST = re.compile(r"^[a-fA-F0-9]{64}$")
@@ -62,6 +63,30 @@ def _parse_credential_index(config: str) -> dict[str, Principal]:
         raise RuntimeError("ELMS authentication credentials are invalid or missing.") from exc
 
 
+def emergency_type_index() -> dict[str, EmergencyType]:
+    try:
+        raw = json.loads(get_settings().AUTH_EMERGENCY_TYPES)
+        if not isinstance(raw, dict) or any(not SUBJECT.fullmatch(k) for k in raw):
+            raise ValueError
+        return {k: EmergencyType(v) for k, v in raw.items()}
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError("AUTH_EMERGENCY_TYPES must map authorized IDs to AMBULANCE, FIRE or POLICE.") from exc
+
+
+def assigned_emergency_type(subject: str) -> EmergencyType | None:
+    return emergency_type_index().get(subject)
+
+
+def authorize_emergency_type(subject: str, requested: EmergencyType | None) -> None:
+    if not auth_enabled():
+        return
+    assigned = assigned_emergency_type(subject)
+    if assigned is None and get_settings().APP_ENV == "production":
+        raise HTTPException(status_code=403, detail="Emergency vehicle category has not been provisioned.")
+    if assigned is not None and requested is not None and requested != assigned:
+        raise HTTPException(status_code=403, detail="Emergency vehicle category does not match your assigned ID.")
+
+
 def validate_security_configuration() -> None:
     settings = get_settings()
     if settings.APP_ENV == "production":
@@ -70,7 +95,11 @@ def validate_security_configuration() -> None:
         if "*" in settings.cors_origins_list:
             raise RuntimeError("Production ELMS requires explicit CORS origins.")
     if auth_enabled():
-        credential_index()
+        index = credential_index()
+        types = emergency_type_index()
+        emergency_ids = {p.subject for p in index.values() if p.role == "emergency"}
+        if not set(types).issubset(emergency_ids) or (settings.APP_ENV == "production" and set(types) != emergency_ids):
+            raise RuntimeError("AUTH_EMERGENCY_TYPES must cover the provisioned emergency vehicle IDs.")
 
 
 def authenticate_token(token: str | None) -> Principal:

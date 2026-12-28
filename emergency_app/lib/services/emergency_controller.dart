@@ -94,7 +94,10 @@ class EmergencyController extends ChangeNotifier {
   bool _paired = false;
   bool get paired => _paired;
   bool get secureReady =>
-      !secureMode || (_paired && _wsStatus == WsConnectionStatus.connected);
+      !secureMode ||
+      (_paired &&
+          _assignedType != null &&
+          _wsStatus == WsConnectionStatus.connected);
   String get modeLabel => secureMode
       ? (secureReady ? 'SECURE CONNECTION' : 'PAIR IN SETTINGS')
       : 'PRIVATE DEMO · NOT FOR ROAD USE';
@@ -105,6 +108,8 @@ class EmergencyController extends ChangeNotifier {
   int? _wsLatencyMs;
   int? get wsLatencyMs => _wsLatencyMs;
 
+  EmergencyType? _assignedType;
+  EmergencyType? get assignedEmergencyType => _assignedType;
   EmergencyType _emergencyType = EmergencyType.ambulance;
   EmergencyType get emergencyType => _emergencyType;
   LatLng? _missionDestination;
@@ -320,6 +325,25 @@ class EmergencyController extends ChangeNotifier {
         );
       }
     }
+    // A category is provisioned by the server, not self-declared by the unit.
+    EmergencyType? assigned;
+    if (secure) {
+      // This temporary client use cannot transmit a token to any other host.
+      // If profile verification fails, clear local pairing rather than retain
+      // a mismatched credential or label.
+      _api.setCredential(normalized, token);
+      try {
+        assigned = await _api.fetchAssignedEmergencyType(normalized, id);
+      } catch (_) {
+        _api.setCredential(null, null);
+        _ws.disconnect();
+        _ws.setCredential(null, null);
+        _paired = false;
+        _assignedType = null;
+        notifyListeners();
+        rethrow;
+      }
+    }
     _ws.disconnect();
     _wsStatus = WsConnectionStatus.disconnected;
     _api.setCredential(null, null);
@@ -342,6 +366,8 @@ class EmergencyController extends ChangeNotifier {
       _pauseGeneration = null;
     }
     _backendHost = normalized;
+    _assignedType = assigned;
+    if (assigned != null) _emergencyType = assigned;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefHostKey, normalized);
     await prefs.setString('elms_emergency_vehicle_id', id);
@@ -370,6 +396,7 @@ class EmergencyController extends ChangeNotifier {
   }
 
   void setEmergencyType(EmergencyType type) {
+    if (secureMode) return;
     _emergencyType = type;
     notifyListeners();
   }
@@ -383,7 +410,12 @@ class EmergencyController extends ChangeNotifier {
     EmergencyType type, {
     LatLng? destination,
   }) async {
-    _emergencyType = type;
+    if (secureMode && _assignedType == null) {
+      _errorMessage = "Pair your assigned emergency vehicle first.";
+      notifyListeners();
+      return;
+    }
+    _emergencyType = _assignedType ?? type;
     await startMission(destination: destination);
   }
 
@@ -757,7 +789,8 @@ class EmergencyController extends ChangeNotifier {
         (response['corridor'] as Map<String, dynamic>?)?['emergency_type'];
     if (kind is String) {
       for (final type in EmergencyType.values) {
-        if (type.apiValue == kind) _emergencyType = type;
+        if (type.apiValue == kind && (!secureMode || type == _assignedType))
+          _emergencyType = type;
       }
     }
     _missionKnown = true;

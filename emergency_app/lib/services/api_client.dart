@@ -99,6 +99,25 @@ class EmergencyApiClient {
     }
   }
 
+  Future<EmergencyType> fetchAssignedEmergencyType(
+    String host,
+    String id,
+  ) async {
+    final response = await _get(_uri(host, '/api/emergency/$id/profile'))
+        .timeout(_timeout);
+    if (response.statusCode == 409) {
+      throw StateError(
+        'The server administrator must assign this vehicle an emergency category.',
+      );
+    }
+    final data = _decodeOrThrow(response);
+    for (final type in EmergencyType.values) {
+      if (data['emergency_id'] == id && data['emergency_type'] == type.apiValue)
+        return type;
+    }
+    throw StateError('The server did not confirm this vehicle category.');
+  }
+
   Future<Map<String, dynamic>> startEmergency({
     required String host,
     required String emergencyId,

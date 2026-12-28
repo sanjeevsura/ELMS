@@ -8,6 +8,8 @@ on:
       - 'emergency_app/**'
       - '.github/workflows/elms-android-test-build.yml'
       - 'tools/android_apk_smoke.py'
+      - 'tools/android_role_scenarios.py'
+      - 'backend/**'
 permissions:
   contents: read
 concurrency:
@@ -100,7 +102,7 @@ jobs:
     needs: test-apk
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -178,6 +180,32 @@ jobs:
           "$SDK_ROOT/platform-tools/adb" shell input keyevent 82
       - name: Exercise actual universal APKs without a server
         run: python3 tools/android_apk_smoke.py --artifacts apk-artifacts --output emulator-evidence
+      - name: Start disposable MongoDB and FastAPI for synthetic role scenarios
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/elms-role-venv"
+          "$RUNNER_TEMP/elms-role-venv/bin/python" -m pip install -r backend/requirements.txt
+          MONGO_ARCHIVE=mongodb-linux-x86_64-ubuntu2404-8.0.40.tgz
+          curl -fL --retry 3 --max-time 300 "https://fastdl.mongodb.org/linux/$MONGO_ARCHIVE" -o "$RUNNER_TEMP/$MONGO_ARCHIVE"
+          echo "edaa3ca6b02ee9f48b980fbd435b463701dc24a881bd071739241d4aadafa9fa  $RUNNER_TEMP/$MONGO_ARCHIVE" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/elms-mongodb" "$RUNNER_TEMP/elms-mongo-data"
+          tar -xzf "$RUNNER_TEMP/$MONGO_ARCHIVE" -C "$RUNNER_TEMP/elms-mongodb" --strip-components=1 "${MONGO_ARCHIVE%.tgz}/bin/mongod"
+          "$RUNNER_TEMP/elms-mongodb/bin/mongod" --bind_ip 127.0.0.1 --port 27019 --dbpath "$RUNNER_TEMP/elms-mongo-data" --logpath "$RUNNER_TEMP/elms-mongo.log" --fork --pidfilepath "$RUNNER_TEMP/elms-mongo.pid"
+          cd backend
+          APP_ENV=development AUTH_REQUIRED=false ENABLE_FCM=false MONGODB_URI=mongodb://127.0.0.1:27019 DATABASE_NAME=elms_emulator_roles "$RUNNER_TEMP/elms-role-venv/bin/python" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > ../emulator-evidence/backend-role-smoke.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/elms-api.pid"
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health | python3 -c 'import sys,json; assert json.load(sys.stdin)["database"]["connected"]'; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8000/health | python3 -c 'import sys,json; assert json.load(sys.stdin)["database"]["connected"]'
+      - name: Exercise both APKs against isolated real backend
+        run: python3 tools/android_role_scenarios.py --output emulator-evidence
+      - name: Stop disposable test backend
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/elms-api.pid" ]; then kill "$(cat "$RUNNER_TEMP/elms-api.pid")" || true; fi
+          if [ -f "$RUNNER_TEMP/elms-mongo.pid" ]; then kill "$(cat "$RUNNER_TEMP/elms-mongo.pid")" || true; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

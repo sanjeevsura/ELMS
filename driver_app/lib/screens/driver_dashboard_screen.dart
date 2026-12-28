@@ -90,7 +90,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
             color: DriverHudColors.surface,
             child: Text(
-              ctrl.modeLabel,
+              "${state.citizenMode ? 'CITIZEN' : 'DRIVER'} · ${ctrl.modeLabel}",
               style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700),
             ),
           ),
@@ -592,9 +592,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: _MetricCard(
-                  title: 'OBSTRUCTION',
+                  title: state.citizenMode ? 'AWARENESS' : 'OBSTRUCTION',
                   child:
-                      !state.isActionable ||
+                      state.citizenMode ||
+                          !state.isActionable ||
                           state.assignedAction == 'GENERAL_WARNING' ||
                           state.safetyStatus == 'MULTIPLE_EMERGENCIES'
                       ? Text(
@@ -619,7 +620,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: _MetricCard(
-                  title: 'TARGET ACTION',
+                  title: 'ROAD STATUS',
                   child: Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 6,
@@ -635,7 +636,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                     child: Text(
                       state.assignedAction == 'NO_ALERT'
                           ? 'NO ADVISORY'
-                          : state.assignedAction.replaceAll('_', ' '),
+                          : state.citizenMode
+                          ? 'STAY ALERT'
+                          : 'YIELD SAFELY',
                       maxLines: 2,
                       textAlign: TextAlign.center,
                       overflow: TextOverflow.ellipsis,

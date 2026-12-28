@@ -46,7 +46,14 @@ class FakeAudioHapticService extends AudioHapticService {
   Future<void> initialize() async {}
 
   @override
-  Future<void> triggerForAction(String action) async {
+  Future<void> triggerForAction(
+    String action, {
+    String direction = 'UNKNOWN',
+    String vehicleType = 'UNKNOWN',
+    bool multiple = false,
+    bool citizen = false,
+    DateTime? deadline,
+  }) async {
     if (action != 'NO_ALERT') {
       triggerCount++;
     }
@@ -201,7 +208,7 @@ void main() {
   );
 
   testWidgets(
-    'ActionBanner displays MOVE LEFT WHEN SAFE and acknowledge button cleanly',
+    'ActionBanner displays EMERGENCY VEHICLE NEARBY and acknowledge button cleanly',
     (tester) async {
       SharedPreferences.setMockInitialValues({
         'elms_driver_backend_host': '10.0.2.2:8000',
@@ -408,7 +415,7 @@ void main() {
       };
       ws.testEvents.add(event);
       await tester.pump();
-      expect(find.text('MOVE LEFT WHEN SAFE'), findsOneWidget);
+      expect(find.text('EMERGENCY VEHICLE NEARBY'), findsOneWidget);
       expect(find.text('ACKNOWLEDGE RECEIPT'), findsOneWidget);
       expect(audio.triggerCount, 1);
 
@@ -418,7 +425,7 @@ void main() {
         'emergency_id': 'AMB_OTHER',
       });
       await tester.pump();
-      expect(find.text('MOVE LEFT WHEN SAFE'), findsOneWidget);
+      expect(find.text('EMERGENCY VEHICLE NEARBY'), findsOneWidget);
       await tester.pump(const Duration(seconds: 3));
       expect(find.text('GUIDANCE EXPIRED'), findsOneWidget);
       expect(find.text('ACKNOWLEDGE RECEIPT'), findsNothing);
@@ -507,19 +514,19 @@ void main() {
           };
       ws.testEvents.add(event('MOVE_LEFT_WHEN_SAFE', 0, 'OBSTRUCTING'));
       await tester.pump();
-      expect(find.text('MOVE LEFT WHEN SAFE'), findsOneWidget);
+      expect(find.text('EMERGENCY VEHICLE NEARBY'), findsOneWidget);
       expect(controller.state.emergencyLocation, isNotNull);
       ws.testEvents.add(event('GENERAL_WARNING', 1, 'MULTIPLE_EMERGENCIES'));
       await tester.pumpAndSettle();
       expect(controller.state.assignedAction, 'GENERAL_WARNING');
       expect(controller.state.safetyStatus, 'MULTIPLE_EMERGENCIES');
       expect(find.text('MULTIPLE EMERGENCY VEHICLES'), findsOneWidget);
-      expect(find.text('MOVE LEFT WHEN SAFE'), findsNothing);
+      expect(find.text('EMERGENCY VEHICLE NEARBY'), findsNothing);
       expect(controller.state.emergencyLocation, isNull);
       expect(controller.state.corridorPolygon, isEmpty);
       ws.testEvents.add(event('MOVE_RIGHT_WHEN_SAFE', 2, 'OBSTRUCTING'));
       await tester.pumpAndSettle();
-      expect(find.text('MOVE RIGHT WHEN SAFE'), findsOneWidget);
+      expect(find.text('EMERGENCY VEHICLE NEARBY'), findsOneWidget);
       ws.testEvents.add({
         'event': 'MISSION_PAUSED',
         'emergency_id': 'AMB001',
@@ -530,7 +537,7 @@ void main() {
       expect(controller.state.corridorPolygon, isEmpty);
       ws.testEvents.add(event('MOVE_RIGHT_WHEN_SAFE', 4, 'OBSTRUCTING'));
       await tester.pumpAndSettle();
-      expect(find.text('MOVE RIGHT WHEN SAFE'), findsOneWidget);
+      expect(find.text('EMERGENCY VEHICLE NEARBY'), findsOneWidget);
       await tester.pump(const Duration(seconds: 6));
       expect(find.text('GUIDANCE EXPIRED'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/driver_models.dart';
+import '../models/road_advisory.dart';
 import '../services/driver_controller.dart';
 import '../theme/driver_hud_theme.dart';
 
@@ -73,10 +74,10 @@ class _AlertHistorySheetState extends State<AlertHistorySheet> {
   }
 
   String _actionLabel(String action) => switch (action) {
-    'MOVE_LEFT_WHEN_SAFE' => 'Move left when safe',
-    'MOVE_RIGHT_WHEN_SAFE' => 'Move right when safe',
-    'SLOW_DOWN_AND_KEEP_CLEAR' => 'Slow down and keep clear',
-    'GENERAL_WARNING' => 'General warning',
+    'MOVE_LEFT_WHEN_SAFE' => 'Emergency vehicle nearby',
+    'MOVE_RIGHT_WHEN_SAFE' => 'Emergency vehicle nearby',
+    'SLOW_DOWN_AND_KEEP_CLEAR' => 'Emergency vehicle very close',
+    'GENERAL_WARNING' || 'STAY_IN_LANE' => 'Emergency vehicle nearby',
     'NO_ALERT' => 'No advisory',
     _ => action.replaceAll('_', ' '),
   };
@@ -350,7 +351,7 @@ class _AlertHistorySheetState extends State<AlertHistorySheet> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    item.emergencyId,
+                    '${RoadAdvisory(action: item.action, vehicleType: item.emergencyType, multiple: item.safetyStatus == 'MULTIPLE_EMERGENCIES').typeLabel} · ${item.emergencyId}',
                     style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),

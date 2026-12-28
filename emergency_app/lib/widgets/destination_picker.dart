@@ -32,6 +32,7 @@ class DestinationPicker extends StatefulWidget {
     this.requestCurrentPosition,
     this.browseOnly = false,
     this.startWithHospitals = false,
+    this.stationSearch,
     this.directoryLoader,
   });
   final LatLng? initial;
@@ -39,6 +40,7 @@ class DestinationPicker extends StatefulWidget {
   final Future<LatLng?> Function()? requestCurrentPosition;
   final bool browseOnly;
   final bool startWithHospitals;
+  final String? stationSearch;
   final Future<PlaceDirectory> Function()? directoryLoader;
 
   @override
@@ -66,6 +68,18 @@ class _DestinationPickerState extends State<DestinationPicker> {
   bool _loading = false;
   bool _locating = false;
   bool _nearbyMode = false;
+  String _facilityKind = 'hospital';
+  String _facilityName(String kind) => switch (kind) {
+    'fire_station' => 'fire stations',
+    'police' => 'police stations',
+    'emergency_department' => 'emergency departments',
+    _ => 'hospitals',
+  };
+  String get _preferredKind => switch (widget.stationSearch) {
+    'fire stations' => 'fire_station',
+    'police stations' => 'police',
+    _ => 'hospital',
+  };
   String? _message;
   PlaceDirectory? _directory;
   List<MappedPlace> _matches = [];
@@ -76,7 +90,7 @@ class _DestinationPickerState extends State<DestinationPicker> {
     super.initState();
     if (widget.startWithHospitals) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _showHospitals();
+        if (mounted) _showFacilities(_preferredKind);
       });
     }
   }
@@ -179,7 +193,7 @@ class _DestinationPickerState extends State<DestinationPicker> {
       if (point == null) throw StateError('No fresh GPS fix');
       setState(() {
         _origin = point;
-        _message = 'Current GPS available. Tap Nearby hospitals.';
+        _message = 'Current GPS available. Choose a nearby facility category.';
       });
       try {
         _map.move(point, 14);
@@ -194,13 +208,14 @@ class _DestinationPickerState extends State<DestinationPicker> {
     }
   }
 
-  Future<void> _showHospitals() async {
+  Future<void> _showFacilities(String kind) async {
     _debounce?.cancel();
     final generation = ++_generation;
     // A manually selected place is an explicit alternate search origin.
     final center = _pin ?? _origin;
     setState(() {
       _nearbyMode = true;
+      _facilityKind = kind;
       _query.clear();
       _matches = [];
       _distances = {};
@@ -213,7 +228,7 @@ class _DestinationPickerState extends State<DestinationPicker> {
       if (widget.requestCurrentPosition != null && !_locating) {
         await _locate();
         if (mounted && _origin != null && generation == _generation) {
-          await _showHospitals();
+          await _showFacilities(kind);
         }
       }
       return;
@@ -221,30 +236,32 @@ class _DestinationPickerState extends State<DestinationPicker> {
     try {
       final directory = await _getDirectory();
       if (!mounted || generation != _generation) return;
-      final hospitals = directory.nearbyHospitals(center);
+      final hospitals = directory.nearbyFacilities(center, kind: kind);
       setState(() {
         _matches = hospitals.map((h) => h.place).toList();
         _distances = {for (final h in hospitals) h.place.id: h.distanceM};
         _loading = false;
         _message = hospitals.isEmpty
-            ? 'No named mapped hospitals within 50 km of this point. The directory is incomplete; check a current map or dispatch.'
-            : 'Mapped hospitals near ${_pin != null ? (_selectedName ?? "selected point") : "current GPS"} · straight-line distance only.';
+            ? 'No named mapped ${_facilityName(kind)} within 50 km. Directory coverage is incomplete; check a current map or dispatch.'
+            : 'Mapped ${_facilityName(kind)} near ${_pin != null ? (_selectedName ?? "selected point") : "current GPS"} · straight-line distance only.';
       });
     } catch (_) {
       if (mounted && generation == _generation)
         setState(() {
           _loading = false;
           _message =
-              'Hospital directory unavailable. Try again or use a current map.';
+              'Facility directory unavailable. Try again or use a current map.';
         });
     }
   }
 
   Future<void> _openMaps() async {
     final text = _nearbyMode
-        ? 'hospitals near ${(_pin ?? _origin) == null ? "me" : "${(_pin ?? _origin)!.latitude},${(_pin ?? _origin)!.longitude}"}'
+        ? '${_facilityName(_facilityKind)} near ${(_pin ?? _origin) == null ? "me" : "${(_pin ?? _origin)!.latitude},${(_pin ?? _origin)!.longitude}"}'
         : _query.text.trim();
-    final query = text.isEmpty ? 'hospitals near me' : text;
+    final query = text.isEmpty
+        ? '${_facilityName(_preferredKind)} near me'
+        : text;
     try {
       await ExternalPlaceMaps.openSearch(query);
     } catch (_) {
@@ -349,15 +366,39 @@ class _DestinationPickerState extends State<DestinationPicker> {
                 spacing: 8,
                 runSpacing: 6,
                 children: [
-                  FilledButton.tonalIcon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: HudColors.cyan,
-                      foregroundColor: Colors.white,
-                    ),
-                    onPressed: _loading && _nearbyMode ? null : _showHospitals,
-                    icon: const Icon(Icons.local_hospital_outlined),
-                    label: const Text('Nearby hospitals'),
-                  ),
+                  for (final kind in <String>[
+                    _preferredKind,
+                    ...[
+                      'hospital',
+                      'fire_station',
+                      'police',
+                      'emergency_department',
+                    ].where((k) => k != _preferredKind),
+                  ])
+                    if (kind == _preferredKind || kind == 'hospital')
+                      FilledButton.tonalIcon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: HudColors.cyan,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: _loading && _nearbyMode
+                            ? null
+                            : () => _showFacilities(kind),
+                        icon: Icon(switch (kind) {
+                          'fire_station' =>
+                            Icons.local_fire_department_outlined,
+                          'police' => Icons.local_police_outlined,
+                          _ => Icons.local_hospital_outlined,
+                        }),
+                        label: Text('Nearby ${_facilityName(kind)}'),
+                      )
+                    else
+                      OutlinedButton(
+                        onPressed: _loading && _nearbyMode
+                            ? null
+                            : () => _showFacilities(kind),
+                        child: Text('Nearby ${_facilityName(kind)}'),
+                      ),
                   if (widget.requestCurrentPosition != null)
                     OutlinedButton.icon(
                       onPressed: _locating ? null : _locate,
@@ -423,9 +464,13 @@ class _DestinationPickerState extends State<DestinationPicker> {
                   child: ListTile(
                     dense: true,
                     leading: Icon(
-                      place.isHospital
-                          ? Icons.local_hospital
-                          : Icons.place_outlined,
+                      switch (place.kind) {
+                        "hospital" ||
+                        "emergency_department" => Icons.local_hospital,
+                        "fire_station" => Icons.local_fire_department,
+                        "police" => Icons.local_police,
+                        _ => Icons.place_outlined,
+                      },
                       color: place.isHospital
                           ? HudColors.crimson
                           : HudColors.cyan,
@@ -435,9 +480,9 @@ class _DestinationPickerState extends State<DestinationPicker> {
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     subtitle: Text(
-                      place.isHospital
-                          ? 'Mapped hospital · verify with dispatch'
-                          : place.kind,
+                      place.isFacility
+                          ? 'Mapped ${place.kindLabel.toLowerCase()} · verify with dispatch'
+                          : place.kindLabel,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),

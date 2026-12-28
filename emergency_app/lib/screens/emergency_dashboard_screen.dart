@@ -3,6 +3,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../core/theme/hud_theme.dart';
+import '../models/elms_models.dart';
 import '../services/emergency_controller.dart';
 import '../services/ws_service.dart';
 import '../widgets/command_header.dart';
@@ -106,6 +107,11 @@ class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
       builder: (_) => DestinationPicker(
         browseOnly: true,
         startWithHospitals: nearby,
+        stationSearch: switch (widget.controller.emergencyType) {
+          EmergencyType.fire => "fire stations",
+          EmergencyType.police => "police stations",
+          _ => null,
+        },
         currentPosition: widget.controller.freshDevicePosition,
         requestCurrentPosition: widget.controller.lookupDevicePosition,
       ),
@@ -248,11 +254,23 @@ class _EmergencyDashboardScreenState extends State<EmergencyDashboardScreen> {
                                     foregroundColor: Colors.white,
                                   ),
                                   onPressed: () => _openPlaces(nearby: true),
-                                  icon: const Icon(
-                                    Icons.local_hospital_outlined,
+                                  icon: Icon(
+                                    switch (widget.controller.emergencyType) {
+                                      EmergencyType.fire =>
+                                        Icons.local_fire_department_outlined,
+                                      EmergencyType.police =>
+                                        Icons.local_police_outlined,
+                                      _ => Icons.local_hospital_outlined,
+                                    },
                                     size: 18,
                                   ),
-                                  label: const Text('Hospitals'),
+                                  label: Text(
+                                    switch (widget.controller.emergencyType) {
+                                      EmergencyType.fire => 'Fire stations',
+                                      EmergencyType.police => 'Police stations',
+                                      _ => 'Hospitals',
+                                    },
+                                  ),
                                 ),
                               ),
                             ],

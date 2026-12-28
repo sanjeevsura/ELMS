@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:emergency_app/services/api_client.dart';
+import 'package:emergency_app/models/elms_models.dart';
 import 'package:emergency_app/services/server_endpoint.dart';
 
 class _Sink extends Fake implements WebSocketSink {
@@ -32,6 +33,33 @@ class _Socket extends Fake implements WebSocketChannel {
 }
 
 void main() {
+  test(
+    'Secure unit profile returns assigned fire class and validates ID',
+    () async {
+      final api = EmergencyApiClient(
+        httpClient: MockClient((req) async {
+          expect(req.url.path, '/api/emergency/FIRE01/profile');
+          expect(req.headers['authorization'], isNotNull);
+          return http.Response(
+            '{"emergency_id":"FIRE01","emergency_type":"FIRE"}',
+            200,
+          );
+        }),
+      );
+      api.setCredential(
+        'https://elms.example.org',
+        'test-only-token-1234567890123456789',
+      );
+      expect(
+        await api.fetchAssignedEmergencyType(
+          'https://elms.example.org',
+          'FIRE01',
+        ),
+        EmergencyType.fire,
+      );
+    },
+  );
+
   test('Server timeout explains emulator vs physical phone setup', () async {
     final api = EmergencyApiClient(
       httpClient: MockClient(
