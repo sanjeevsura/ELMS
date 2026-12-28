@@ -97,3 +97,14 @@ Both clients request zero movement-filter active GPS updates (Android requests a
 ### Repeatable Android test builds
 
 The draft Android build workflow validates both Flutter apps and produces arm64 release-mode **debug-signed test APKs** on standard GitHub-hosted runners for same-repository pull requests. It checks package identity and signing and retains artifacts for one day; it does not deploy or publish a store release. Flutter SDK and Gradle distribution are checksum-pinned; AGP 9.1.1 matches the selected Flutter SDK's minimum. Actual production signing, release configuration, device permission and background tests, and field validation remain separate gates.
+
+### Offline research benchmark
+
+Reproduce the engine's decision-count and CPU scaling measurements without MongoDB, a device, network push, or real locations:
+
+```bash
+cd backend
+python -m scripts.benchmark_engine --seed 20261228 --sizes 4 25 100 250 --repeats 30 --output-dir exports/benchmark
+```
+
+The command checks 11 explicitly expected synthetic scenarios, warms up the engine, then measures full prediction plus evaluation for 30 identical-input runs at each population size. It exports `summary.json` (scenario results, seed, dependency versions, source hashes, median/P95/P99/max, initial targeted count versus broadcast baseline, and unchanged-scene deduplication) and `cycles.csv` (one row per timed cycle). No elapsed-time target is asserted by tests because timing is environment-dependent. The fixed traffic mix is not representative of real road prevalence: the reduction percentage is relative to notifying every synthetic fixture within the 500 m scoring radius. Deduplication measures repeated decisions, not actual network deliveries. Real-world GPS accuracy, network/FCM/phone latency, alert response and safety require separate controlled device and field validation. Do not present these figures as deployed performance.
