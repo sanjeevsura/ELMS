@@ -13,6 +13,7 @@ import 'package:emergency_app/services/emergency_controller.dart';
 import 'package:emergency_app/services/api_client.dart';
 import 'package:emergency_app/services/ws_service.dart';
 import 'package:emergency_app/widgets/destination_picker.dart';
+import 'package:emergency_app/widgets/emergency_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:emergency_app/services/location_service.dart';
 
@@ -105,6 +106,12 @@ Map<String, dynamic> liveSnapshot(DateTime stamp, {int validSeconds = 4}) => {
 };
 
 void main() {
+  test('Command map differentiates ambulance, fire and police', () {
+    expect(commandEmergencyMapIcon(EmergencyType.ambulance), Icons.medical_services_outlined);
+    expect(commandEmergencyMapIcon(EmergencyType.fire), Icons.local_fire_department_outlined);
+    expect(commandEmergencyMapIcon(EmergencyType.police), Icons.local_police_outlined);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('Emergency update preserves actual GPS fix time', () async {

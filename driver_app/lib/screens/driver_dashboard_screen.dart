@@ -14,6 +14,15 @@ import '../widgets/driver_place_picker.dart';
 import '../widgets/driver_settings_modal.dart';
 import '../widgets/obstruction_gauge.dart';
 
+/// The map and advisory banner must identify the same response agency.
+IconData driverEmergencyMapIcon(String emergencyType) =>
+    switch (emergencyType) {
+      'AMBULANCE' => Icons.medical_services_outlined,
+      'FIRE' => Icons.local_fire_department_outlined,
+      'POLICE' => Icons.local_police_outlined,
+      _ => Icons.warning_amber_rounded,
+    };
+
 class DriverDashboardScreen extends StatefulWidget {
   const DriverDashboardScreen({super.key, required this.controller});
 
@@ -455,8 +464,9 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         shape: BoxShape.circle,
                         border: Border.all(color: Colors.white, width: 2),
                       ),
-                      child: const Icon(
-                        Icons.local_hospital,
+                      child: Icon(
+                        driverEmergencyMapIcon(state.emergencyType),
+                        key: const ValueKey('emergency-map-agency-icon'),
                         color: Colors.white,
                         size: 17,
                       ),
@@ -473,8 +483,10 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
                         shape: BoxShape.circle,
                         border: Border.all(color: Colors.white, width: 2),
                       ),
-                      child: const Icon(
-                        Icons.navigation,
+                      child: Icon(
+                        state.citizenMode
+                            ? Icons.directions_walk
+                            : Icons.navigation,
                         color: Colors.white,
                         size: 16,
                       ),

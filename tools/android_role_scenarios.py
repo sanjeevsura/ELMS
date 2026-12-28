@@ -27,7 +27,7 @@ def api(path, payload=None):
         return json.load(response)
 
 
-def wait_exact(label, timeout=25):
+def wait_exact(label, timeout=25, *, merged_title=False):
     end = time.monotonic() + timeout
     observed = []
     while time.monotonic() < end:
@@ -40,7 +40,10 @@ def wait_exact(label, timeout=25):
             continue
         observed = [(n.get("text", ""), n.get("content-desc", "")) for n in root.iter("node")]
         for node in root.iter("node"):
-            if label.casefold() in (node.get("text", "").casefold(), node.get("content-desc", "").casefold()):
+            values = (node.get("text", ""), node.get("content-desc", ""))
+            if merged_title:
+                values = tuple(value.splitlines()[0] if value else "" for value in values)
+            if label.casefold() in (value.casefold() for value in values):
                 return node
         time.sleep(.5)
     raise AssertionError(f"Missing exact UI label {label!r}, observed {observed[:50]}")
@@ -158,7 +161,7 @@ def emergency_scenarios(output):
     # proving category selection and API wiring, not only endpoint tests.
     for label, expected in [("AMBULANCE", "AMBULANCE"), ("FIRE", "FIRE"), ("POLICE", "POLICE")]:
         tap(wait_exact("START EMERGENCY MISSION", timeout=30))
-        tap(wait_exact(label))
+        tap(wait_exact(label, merged_title=True))
         screen(output, "emergency-" + expected.lower() + "-activation")
         tap(wait_exact("CONFIRM & ACTIVATE MISSION"))
         poll(lambda: api("/api/emergency/AMB001/corridor").get("status") == "ACTIVE")

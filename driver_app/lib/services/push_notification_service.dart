@@ -111,7 +111,7 @@ Future<void> elmsFirebaseBackgroundHandler(RemoteMessage message) async {
     final plugin = FlutterLocalNotificationsPlugin();
     await plugin.initialize(
       const InitializationSettings(
-        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        android: AndroidInitializationSettings('ic_elms_notification'),
       ),
     );
     await plugin
@@ -209,7 +209,7 @@ class FcmPushNotificationService implements PushNotificationService {
 
     try {
       const initSettings = InitializationSettings(
-        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        android: AndroidInitializationSettings('ic_elms_notification'),
       );
       await _local.initialize(initSettings);
       final androidLocal = _local

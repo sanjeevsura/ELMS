@@ -17,6 +17,7 @@ import 'package:driver_app/services/driver_ws_service.dart';
 import 'package:driver_app/services/driver_api_client.dart';
 import 'package:driver_app/services/push_notification_service.dart';
 import 'package:driver_app/widgets/action_banner.dart';
+import 'package:driver_app/screens/driver_dashboard_screen.dart';
 
 class FakeDriverWsService extends DriverWsService {
   final testEvents = StreamController<Map<String, dynamic>>.broadcast();
@@ -102,6 +103,13 @@ class FakeLocation extends DriverLocationService {
 }
 
 void main() {
+  test('Map uses the correct advisory agency symbol and unknown fallback', () {
+    expect(driverEmergencyMapIcon('AMBULANCE'), Icons.medical_services_outlined);
+    expect(driverEmergencyMapIcon('FIRE'), Icons.local_fire_department_outlined);
+    expect(driverEmergencyMapIcon('POLICE'), Icons.local_police_outlined);
+    expect(driverEmergencyMapIcon('UNKNOWN'), Icons.warning_amber_rounded);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
