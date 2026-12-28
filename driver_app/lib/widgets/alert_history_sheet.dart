@@ -74,10 +74,11 @@ class _AlertHistorySheetState extends State<AlertHistorySheet> {
   }
 
   String _actionLabel(String action) => switch (action) {
-    'MOVE_LEFT_WHEN_SAFE' => 'Emergency vehicle nearby',
-    'MOVE_RIGHT_WHEN_SAFE' => 'Emergency vehicle nearby',
+    'MOVE_LEFT_WHEN_SAFE' => 'Safe yielding advisory',
+    'MOVE_RIGHT_WHEN_SAFE' => 'Safe yielding advisory',
     'SLOW_DOWN_AND_KEEP_CLEAR' => 'Emergency vehicle very close',
-    'GENERAL_WARNING' || 'STAY_IN_LANE' => 'Emergency vehicle nearby',
+    'GENERAL_WARNING' => 'General warning',
+    'STAY_IN_LANE' => 'Passing advisory',
     'NO_ALERT' => 'No advisory',
     _ => action.replaceAll('_', ' '),
   };

@@ -90,7 +90,7 @@ void main() {
       await tester.tap(find.text('I am safely parked'));
       await tester.pumpAndSettle();
       expect(find.text('2 of 2 saved events'), findsOneWidget);
-      expect(find.text('Move left when safe'), findsOneWidget);
+      expect(find.text('Safe yielding advisory'), findsOneWidget);
       await tester.tap(find.text('Not confirmed'));
       await tester.pumpAndSettle();
       expect(find.text('1 of 2 saved events'), findsOneWidget);
@@ -108,7 +108,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('1 of 2 saved events'), findsOneWidget);
       await tester.scrollUntilVisible(
-        find.text('Move left when safe'),
+        find.text('Safe yielding advisory'),
         100,
         scrollable: find
             .descendant(
@@ -117,7 +117,7 @@ void main() {
             )
             .first,
       );
-      expect(find.text('Move left when safe'), findsOneWidget);
+      expect(find.text('Safe yielding advisory'), findsOneWidget);
       await tester.drag(find.byType(ListView), const Offset(0, 500));
       await tester.pumpAndSettle();
       await tester.enterText(

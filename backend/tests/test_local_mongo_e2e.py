@@ -48,7 +48,7 @@ def test_real_mongo_socket_receipt_and_privacy_lifecycle(tmp_path):
     app_port = _free_port()
     backend = Path(__file__).resolve().parents[1]
     env = dict(os.environ, APP_ENV="production", AUTH_REQUIRED="true",
-               AUTH_CREDENTIAL_HASHES=json.dumps(digests), CORS_ORIGINS="",
+               AUTH_CREDENTIAL_HASHES=json.dumps(digests), AUTH_EMERGENCY_TYPES=json.dumps({"AMB_TEST": "AMBULANCE"}), CORS_ORIGINS="",
                MONGODB_URI=mongo_uri, DATABASE_NAME=db_name, ENABLE_FCM="false",
                EXPORT_DIR=str(tmp_path / "exports"), LOG_DIR=str(tmp_path / "logs"))
     base = f"http://127.0.0.1:{app_port}"

@@ -666,7 +666,9 @@ void main() {
       await ctrl.toggleLiveGps(true);
       await ctrl.connectVehicle('V123');
       expect(registers, 0); // enabling device GPS alone is not consent
+      expect(ctrl.liveGpsEnabled, isFalse);
       await ctrl.toggleShareLocation(true);
+      await ctrl.toggleLiveGps(true);
       await ctrl.connectVehicle('V123');
       expect(registers, 1);
       expect(ctrl.state.registered, isTrue);
