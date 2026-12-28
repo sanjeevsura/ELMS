@@ -1,0 +1,113 @@
+"""Role- and vehicle-scoped credentials for authenticated ELMS operation.
+
+Only high-entropy device/operator tokens are accepted (provisioned separately).
+The backend stores SHA-256 digests, never plaintext access tokens. Development
+compatibility is explicit; a production configuration must not permit ID-only
+access. TLS and secure client provisioning are separate deployment requirements.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import Annotated
+
+from fastapi import Header, HTTPException
+
+from app.config import get_settings
+
+ROLES = {"driver", "emergency", "operator"}
+DIGEST = re.compile(r"^[a-fA-F0-9]{64}$")
+SUBJECT = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+@dataclass(frozen=True)
+class Principal:
+    role: str
+    subject: str
+
+
+def auth_enabled() -> bool:
+    settings = get_settings()
+    # Fail closed even if a production process bypasses lifespan initialization.
+    return settings.AUTH_REQUIRED or settings.APP_ENV == "production"
+
+
+def credential_index() -> dict[str, Principal]:
+    """Validate deployment-provided credential digests without exposing values."""
+    return _parse_credential_index(get_settings().AUTH_CREDENTIAL_HASHES.get_secret_value())
+
+
+@lru_cache(maxsize=4)
+def _parse_credential_index(config: str) -> dict[str, Principal]:
+    try:
+        raw = json.loads(config)
+        if not isinstance(raw, dict) or not raw or not set(raw).issubset(ROLES):
+            raise ValueError
+        index: dict[str, Principal] = {}
+        for role, subjects in raw.items():
+            if not isinstance(subjects, dict) or not subjects:
+                raise ValueError
+            for subject, digest in subjects.items():
+                if not SUBJECT.fullmatch(subject) or not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+                    raise ValueError
+                canonical = digest.lower()
+                if canonical in index:
+                    raise ValueError
+                index[canonical] = Principal(role, subject)
+        return index
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise RuntimeError("ELMS authentication credentials are invalid or missing.") from exc
+
+
+def validate_security_configuration() -> None:
+    settings = get_settings()
+    if settings.APP_ENV == "production":
+        if not settings.AUTH_REQUIRED:
+            raise RuntimeError("Production ELMS requires AUTH_REQUIRED=true.")
+        if "*" in settings.cors_origins_list:
+            raise RuntimeError("Production ELMS requires explicit CORS origins.")
+    if auth_enabled():
+        credential_index()
+
+
+def authenticate_token(token: str | None) -> Principal:
+    if not isinstance(token, str) or not 32 <= len(token) <= 512 or not token.isascii() or any(c.isspace() for c in token):
+        raise HTTPException(status_code=401, detail="Authentication required.", headers={"WWW-Authenticate": "Bearer"})
+    try:
+        index = credential_index()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="Authentication is not configured.") from exc
+    principal = index.get(hashlib.sha256(token.encode("ascii")).hexdigest())
+    if principal is None:
+        raise HTTPException(status_code=401, detail="Invalid credentials.", headers={"WWW-Authenticate": "Bearer"})
+    return principal
+
+
+def bearer_token(authorization: str | None) -> str | None:
+    if not authorization:
+        return None
+    scheme, separator, token = authorization.partition(" ")
+    return token if separator and scheme.lower() == "bearer" else None
+
+
+async def require_principal(authorization: Annotated[str | None, Header()] = None) -> Principal | None:
+    if not auth_enabled():
+        return None
+    return authenticate_token(bearer_token(authorization))
+
+
+def authorize(principal: Principal | None, role: str, subject: str | None = None) -> None:
+    if not auth_enabled():
+        return
+    if principal is None:
+        raise HTTPException(status_code=401, detail="Authentication required.", headers={"WWW-Authenticate": "Bearer"})
+    if principal.role != role or (subject is not None and principal.subject != subject):
+        raise HTTPException(status_code=403, detail="Not authorized for this vehicle or operation.")
+
+
+def guard_simulation(is_simulated: bool = True) -> None:
+    if is_simulated and get_settings().APP_ENV == "production":
+        raise HTTPException(status_code=403, detail="Simulation is disabled in production.")

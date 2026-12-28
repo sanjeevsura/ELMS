@@ -4,12 +4,18 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 
 from app.models import SimulationScenarioRequest
 from app.simulator import sim_controller
+from app.security import Principal, authorize, guard_simulation, require_principal
 
-router = APIRouter(prefix="/api/sim", tags=["Simulation"])
+async def authorize_simulation(principal: Principal | None = Depends(require_principal)) -> None:
+    authorize(principal, "operator")
+    guard_simulation()
+
+
+router = APIRouter(prefix="/api/sim", tags=["Simulation"], dependencies=[Depends(authorize_simulation)])
 
 
 @router.post("/scenario")

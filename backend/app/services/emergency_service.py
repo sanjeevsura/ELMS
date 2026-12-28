@@ -15,6 +15,7 @@ from app.models import (
 from app.services.corridor_service import corridor_service
 from app.services.guidance_service import active_mission_ids, publish_vehicle_guidance
 from app.services.mission_lock import mission_state_lock
+from app.security import auth_enabled
 from app.services.vehicle_service import public_vehicle, vehicle_service
 from app.utils.time_utils import utc_iso
 from app.websocket_manager import ws_manager
@@ -157,6 +158,8 @@ class EmergencyService:
         )
         affected = await db.guidance_decisions.find({"emergency_id": emergency_id}, {"vehicle_id": 1}).to_list(length=None)
         affected_ids = {d["vehicle_id"] for d in affected}
+        displayed = await db.vehicles.find({"guidance_emergency_id": emergency_id}, {"vehicle_id": 1}).to_list(length=None)
+        affected_ids.update(d["vehicle_id"] for d in displayed)
         await db.guidance_decisions.delete_many({"emergency_id": emergency_id})
         engine.gps_filter.reset(emergency_id)
 
@@ -170,6 +173,9 @@ class EmergencyService:
             },
         )
         await ws_manager.broadcast_all(stop_event)
+        if auth_enabled():
+            for vehicle_id in affected_ids:
+                await ws_manager.send_to_driver(vehicle_id, stop_event)
         remaining = await active_mission_ids(db, bool(existing.get("is_simulated", False)))
         # Refresh other still-valid decisions for impacted drivers; only clear
         # a vehicle whose displayed guidance actually belonged to this mission.

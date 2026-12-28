@@ -15,6 +15,7 @@ from uuid import uuid4
 from fastapi import WebSocket
 
 from app.config import get_settings
+from app.security import auth_enabled
 from app.utils.time_utils import utc_iso
 
 logger = logging.getLogger(__name__)
@@ -34,9 +35,11 @@ class WebSocketManager:
         websocket: WebSocket,
         client_type: str,
         client_id: Optional[str] = None,
+        already_accepted: bool = False,
     ) -> None:
-        """Accept and register a WebSocket connection."""
-        await websocket.accept()
+        """Accept and register an already-authorized WebSocket connection."""
+        if not already_accepted:
+            await websocket.accept()
         ctype = client_type.lower()
         if ctype == "emergency" and client_id:
             self.emergency_connections.setdefault(client_id, set()).add(websocket)
@@ -150,7 +153,12 @@ class WebSocketManager:
         return total
 
     async def broadcast_all(self, event_data: Dict[str, Any]) -> int:
-        """Broadcast system-wide mission start/stop events to all connected clients."""
+        """Legacy demo broadcast; in authenticated mode only the owner and operator observe it."""
+        if auth_enabled():
+            emergency_id = event_data.get("emergency_id")
+            if emergency_id:
+                return await self.broadcast_to_emergency(emergency_id, event_data)
+            return await self._send_to_set(self.live_connections, event_data)
         total = 0
         for sockets in list(self.emergency_connections.values()):
             total += await self._send_to_set(sockets, event_data)

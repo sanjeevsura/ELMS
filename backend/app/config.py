@@ -1,9 +1,9 @@
 """Centralized configuration and immutable mathematical constants for ELMS."""
 
 from functools import lru_cache
-from typing import List
+from typing import List, Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -56,6 +56,12 @@ class Settings(BaseSettings):
     SCHEMA_VERSION: str = "1.0"
     HOST: str = "0.0.0.0"
     PORT: int = 8000
+
+    # Development compatibility preserves the existing local ID-only demo.
+    # A production configuration must explicitly enable authentication.
+    APP_ENV: Literal["development", "production"] = "development"
+    AUTH_REQUIRED: bool = False
+    AUTH_CREDENTIAL_HASHES: SecretStr = SecretStr("{}")
 
     MONGODB_URI: str = "mongodb://localhost:27017"
     DATABASE_NAME: str = "elms_database"

@@ -14,6 +14,7 @@ from app.database import db_manager
 from app.routes import alerts, emergency, metrics, simulation, vehicles, websocket
 from app.services.corridor_service import corridor_service
 from app.simulator import sim_controller
+from app.security import auth_enabled, validate_security_configuration
 from app.utils.time_utils import utc_iso
 from app.websocket_manager import ws_manager
 
@@ -30,6 +31,7 @@ logger = logging.getLogger("elms.main")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize MongoDB connection and geospatial indexes on startup; clean shutdown."""
+    validate_security_configuration()
     if not db_manager.connected:
         await db_manager.connect()
     corridor_service.notifier.initialize_fcm()
@@ -65,6 +67,18 @@ app.include_router(websocket.router)
 async def health_check() -> dict:
     """Report application, MongoDB connectivity, index initialization, and WebSocket status."""
     db_ok = await db_manager.ping()
+    if auth_enabled():
+        # Keep the public readiness endpoint useful without disclosing database
+        # names, diagnostic errors, credential paths, or active mission IDs.
+        return {
+            "status": "ok" if db_ok else "degraded",
+            "app": settings.APP_NAME,
+            "version": settings.APP_VERSION,
+            "schema_version": settings.SCHEMA_VERSION,
+            "timestamp": utc_iso(),
+            "database": {"connected": db_ok, "indexes_initialized": db_manager.indexes_initialized},
+            "authentication_required": True,
+        }
     return {
         "status": "ok" if db_ok else "degraded",
         "app": settings.APP_NAME,

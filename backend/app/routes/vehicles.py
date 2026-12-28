@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.models import (
     VehicleFcmTokenRequest,
     VehicleLocationUpdateRequest,
     VehicleRegisterRequest,
 )
+from app.security import Principal, authorize, guard_simulation, require_principal
 from app.services.vehicle_service import public_vehicle, vehicle_service
 
 router = APIRouter(prefix="/api/vehicles", tags=["Vehicles"])
 
 
 @router.post("/register")
-async def register_vehicle(req: VehicleRegisterRequest) -> dict:
+async def register_vehicle(req: VehicleRegisterRequest, principal: Principal | None = Depends(require_principal)) -> dict:
+    authorize(principal, "driver", req.vehicle_id)
+    guard_simulation(req.is_simulated)
     try:
         vehicle = await vehicle_service.register_vehicle(req)
         return {"status": "registered", "vehicle": public_vehicle(vehicle)}
@@ -26,7 +29,9 @@ async def register_vehicle(req: VehicleRegisterRequest) -> dict:
 
 
 @router.post("/{vehicle_id}/location")
-async def update_vehicle_location(vehicle_id: str, req: VehicleLocationUpdateRequest) -> dict:
+async def update_vehicle_location(vehicle_id: str, req: VehicleLocationUpdateRequest, principal: Principal | None = Depends(require_principal)) -> dict:
+    authorize(principal, "driver", vehicle_id)
+    guard_simulation(req.is_simulated)
     try:
         vehicle = await vehicle_service.update_location(vehicle_id, req)
         return {"status": "updated", "vehicle": public_vehicle(vehicle)}
@@ -39,7 +44,8 @@ async def update_vehicle_location(vehicle_id: str, req: VehicleLocationUpdateReq
 
 
 @router.post("/{vehicle_id}/fcm-token")
-async def update_vehicle_fcm_token(vehicle_id: str, req: VehicleFcmTokenRequest) -> dict:
+async def update_vehicle_fcm_token(vehicle_id: str, req: VehicleFcmTokenRequest, principal: Principal | None = Depends(require_principal)) -> dict:
+    authorize(principal, "driver", vehicle_id)
     try:
         vehicle = await vehicle_service.update_fcm_token(vehicle_id, req.fcm_token or "")
         return {
@@ -61,7 +67,9 @@ async def get_nearby_vehicles(
     latitude: float = Query(..., ge=-90.0, le=90.0),
     longitude: float = Query(..., ge=-180.0, le=180.0),
     radius_m: float = Query(default=500.0, gt=0.0, le=10000.0),
+    principal: Principal | None = Depends(require_principal),
 ) -> dict:
+    authorize(principal, "operator")
     try:
         vehicles = await vehicle_service.get_nearby_vehicles(
             latitude=latitude,
