@@ -9,7 +9,7 @@ from app.models import (
     VehicleLocationUpdateRequest,
     VehicleRegisterRequest,
 )
-from app.services.vehicle_service import vehicle_service
+from app.services.vehicle_service import public_vehicle, vehicle_service
 
 router = APIRouter(prefix="/api/vehicles", tags=["Vehicles"])
 
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api/vehicles", tags=["Vehicles"])
 async def register_vehicle(req: VehicleRegisterRequest) -> dict:
     try:
         vehicle = await vehicle_service.register_vehicle(req)
-        return {"status": "registered", "vehicle": vehicle}
+        return {"status": "registered", "vehicle": public_vehicle(vehicle)}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -29,7 +29,7 @@ async def register_vehicle(req: VehicleRegisterRequest) -> dict:
 async def update_vehicle_location(vehicle_id: str, req: VehicleLocationUpdateRequest) -> dict:
     try:
         vehicle = await vehicle_service.update_location(vehicle_id, req)
-        return {"status": "updated", "vehicle": vehicle}
+        return {"status": "updated", "vehicle": public_vehicle(vehicle)}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -68,6 +68,6 @@ async def get_nearby_vehicles(
             longitude=longitude,
             radius_m=radius_m,
         )
-        return {"count": len(vehicles), "radius_m": radius_m, "vehicles": vehicles}
+        return {"count": len(vehicles), "radius_m": radius_m, "vehicles": [public_vehicle(vehicle) for vehicle in vehicles]}
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

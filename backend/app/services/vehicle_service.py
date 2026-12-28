@@ -14,6 +14,14 @@ from app.utils.time_utils import utc_iso
 logger = logging.getLogger(__name__)
 
 
+def public_vehicle(document: Dict[str, Any]) -> Dict[str, Any]:
+    """Create a client-facing vehicle record without private push delivery tokens."""
+    return {
+        key: value for key, value in document.items()
+        if key not in {"_id", "device_token", "fcm_token"}
+    }
+
+
 class VehicleService:
     """Handles vehicle lifecycle and geospatial queries in MongoDB."""
 

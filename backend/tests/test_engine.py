@@ -198,3 +198,23 @@ def test_minimum_intervention_decisions_and_dedup():
     evals_2, _ = eng.evaluate_vehicles(corridor, [v2_same])
     assert evals_2[0].assigned_action == ActionType.MOVE_LEFT_WHEN_SAFE
     assert evals_2[0].action_changed is False
+
+
+def test_vehicle_behind_corridor_is_not_directed_to_change_lane():
+    """A vehicle behind the emergency vehicle must clear any previous advisory."""
+    eng = CorridorDecisionEngine()
+    lat, lon = 12.9716, 77.5946
+    corridor = eng.predict_corridor(
+        emergency_id="AMB001", emergency_type=EmergencyType.AMBULANCE,
+        raw_lat=lat, raw_lon=lon, heading=90.0, speed_kmh=54.0,
+    )
+    behind_lat, behind_lon = destination_point(lat, lon, 270.0, 80.0)
+    evaluations, _ = eng.evaluate_vehicles(corridor, [
+        VehicleInput("BEHIND", behind_lat, behind_lon, 90.0, 30.0, True,
+                     ActionType.MOVE_RIGHT_WHEN_SAFE),
+    ])
+    result = evaluations[0]
+    assert result.longitudinal_m < 0
+    assert result.assigned_action == ActionType.NO_ALERT
+    assert result.obstruction_score == 0.0
+    assert result.action_changed is True
