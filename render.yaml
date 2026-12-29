@@ -1,0 +1,38 @@
+# Private ELMS phone-validation staging only. No production release.
+# Secrets must be entered in Render, never committed. Free instances can sleep.
+services:
+  - type: web
+    name: elms-private-staging
+    runtime: python
+    repo: https://github.com/sanjeevsura/ELMS
+    branch: ultron/elms-phase-19-private-staging
+    rootDir: backend
+    plan: free
+    region: singapore
+    autoDeployTrigger: "off"
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /ready
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.12"
+      - key: APP_ENV
+        value: staging
+      - key: APP_NAME
+        value: ELMS Private Staging - NOT FOR ROAD USE
+      - key: AUTH_REQUIRED
+        value: "true"
+      - key: AUTH_CREDENTIAL_HASHES
+        sync: false
+      - key: AUTH_EMERGENCY_TYPES
+        value: '{"STG_AMB001":"AMBULANCE","STG_FIRE001":"FIRE","STG_POL001":"POLICE"}'
+      - key: MONGODB_URI
+        sync: false
+      - key: DATABASE_NAME
+        value: elms_staging
+      - key: CORS_ORIGINS
+        value: https://elms-staging.invalid
+      - key: ENABLE_FCM
+        value: "false"
+      - key: LOG_LEVEL
+        value: WARNING
