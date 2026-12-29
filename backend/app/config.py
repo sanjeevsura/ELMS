@@ -58,8 +58,8 @@ class Settings(BaseSettings):
     PORT: int = 8000
 
     # Development compatibility preserves the existing local ID-only demo.
-    # A production configuration must explicitly enable authentication.
-    APP_ENV: Literal["development", "production"] = "development"
+    # A staging or production configuration must explicitly enable authentication.
+    APP_ENV: Literal["development", "staging", "production"] = "development"
     AUTH_REQUIRED: bool = False
     AUTH_CREDENTIAL_HASHES: SecretStr = SecretStr("{}")
     AUTH_EMERGENCY_TYPES: str = "{}"

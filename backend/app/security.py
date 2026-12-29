@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Annotated
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import Header, HTTPException
 
@@ -33,7 +34,7 @@ class Principal:
 def auth_enabled() -> bool:
     settings = get_settings()
     # Fail closed even if a production process bypasses lifespan initialization.
-    return settings.AUTH_REQUIRED or settings.APP_ENV == "production"
+    return settings.AUTH_REQUIRED or settings.APP_ENV in {"staging", "production"}
 
 
 def credential_index() -> dict[str, Principal]:
@@ -81,7 +82,7 @@ def authorize_emergency_type(subject: str, requested: EmergencyType | None) -> N
     if not auth_enabled():
         return
     assigned = assigned_emergency_type(subject)
-    if assigned is None and get_settings().APP_ENV == "production":
+    if assigned is None and get_settings().APP_ENV in {"staging", "production"}:
         raise HTTPException(status_code=403, detail="Emergency vehicle category has not been provisioned.")
     if assigned is not None and requested is not None and requested != assigned:
         raise HTTPException(status_code=403, detail="Emergency vehicle category does not match your assigned ID.")
@@ -89,16 +90,39 @@ def authorize_emergency_type(subject: str, requested: EmergencyType | None) -> N
 
 def validate_security_configuration() -> None:
     settings = get_settings()
-    if settings.APP_ENV == "production":
+    if settings.APP_ENV in {"staging", "production"}:
         if not settings.AUTH_REQUIRED:
-            raise RuntimeError("Production ELMS requires AUTH_REQUIRED=true.")
+            raise RuntimeError("Hosted ELMS requires AUTH_REQUIRED=true.")
         if "*" in settings.cors_origins_list:
-            raise RuntimeError("Production ELMS requires explicit CORS origins.")
+            raise RuntimeError("Hosted ELMS requires explicit CORS origins.")
+    if settings.APP_ENV == "staging":
+        # The cloud demo must use its own database and synthetic identifiers,
+        # never a production database or the local ID-only demo database.
+        if not re.fullmatch(r"elms_staging(?:_[a-z0-9_-]+)?", settings.DATABASE_NAME):
+            raise RuntimeError("Staging requires an isolated elms_staging database.")
+        try:
+            uri = urlsplit(settings.MONGODB_URI)
+            if (uri.scheme != "mongodb+srv" or not uri.hostname
+                    or not uri.hostname.endswith(".mongodb.net")
+                    or not uri.username or not uri.password):
+                raise ValueError
+            options = {key.casefold(): values for key, values in parse_qs(uri.query).items()}
+            for key in ("tls", "ssl"):
+                if any(value.casefold() != "true" for value in options.get(key, [])):
+                    raise ValueError
+            for key in ("tlsinsecure", "tlsallowinvalidcertificates", "tlsallowinvalidhostnames"):
+                if any(value.casefold() != "false" for value in options.get(key, [])):
+                    raise ValueError
+        except (ValueError, TypeError):
+            raise RuntimeError("Staging requires an authenticated TLS MongoDB Atlas connection.") from None
     if auth_enabled():
         index = credential_index()
+        if settings.APP_ENV == "staging" and any(
+                not p.subject.startswith("STG_") for p in index.values()):
+            raise RuntimeError("Staging credentials must use STG_ test identities.")
         types = emergency_type_index()
         emergency_ids = {p.subject for p in index.values() if p.role == "emergency"}
-        if not set(types).issubset(emergency_ids) or (settings.APP_ENV == "production" and set(types) != emergency_ids):
+        if not set(types).issubset(emergency_ids) or (settings.APP_ENV in {"staging", "production"} and set(types) != emergency_ids):
             raise RuntimeError("AUTH_EMERGENCY_TYPES must cover the provisioned emergency vehicle IDs.")
 
 
@@ -138,5 +162,5 @@ def authorize(principal: Principal | None, role: str, subject: str | None = None
 
 
 def guard_simulation(is_simulated: bool = True) -> None:
-    if is_simulated and get_settings().APP_ENV == "production":
-        raise HTTPException(status_code=403, detail="Simulation is disabled in production.")
+    if is_simulated and get_settings().APP_ENV in {"staging", "production"}:
+        raise HTTPException(status_code=403, detail="Simulation is disabled in authenticated hosted environments.")

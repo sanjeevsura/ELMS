@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.database import db_manager
@@ -45,6 +46,10 @@ app = FastAPI(
     version=settings.APP_VERSION,
     description="Real-Time Emergency Corridor Allocation and Minimum-Intervention Driver Guidance Platform",
     lifespan=lifespan,
+    # Avoid serving the interactive API explorer on the hosted staging URL.
+    docs_url=None if settings.APP_ENV == "staging" else "/docs",
+    redoc_url=None if settings.APP_ENV == "staging" else "/redoc",
+    openapi_url=None if settings.APP_ENV == "staging" else "/openapi.json",
 )
 
 app.add_middleware(
@@ -78,6 +83,8 @@ async def health_check() -> dict:
             "timestamp": utc_iso(),
             "database": {"connected": db_ok, "indexes_initialized": db_manager.indexes_initialized},
             "authentication_required": True,
+            "deployment_mode": settings.APP_ENV,
+            "road_use_validated": False,
         }
     return {
         "status": "ok" if db_ok else "degraded",
@@ -97,6 +104,14 @@ async def health_check() -> dict:
         },
         "simulation": sim_controller.status(),
     }
+
+
+@app.get("/ready", tags=["Health"])
+async def readiness() -> JSONResponse:
+    """Return only readiness, never database credentials or operational data."""
+    ready = await db_manager.ping() and db_manager.indexes_initialized
+    return JSONResponse({"status": "ready" if ready else "not_ready"},
+                        status_code=200 if ready else 503)
 
 
 if __name__ == "__main__":

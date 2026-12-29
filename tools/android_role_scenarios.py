@@ -58,7 +58,10 @@ def open_app(role):
     if role == "driver":
         adb("shell", "pm", "grant", pkg, "android.permission.POST_NOTIFICATIONS")
         print("Disposable driver emulator: notification permission granted", flush=True)
-    adb("shell", "am", "start", "-W", "-n", pkg + "/.MainActivity")
+    # Do not block on ActivityManager's -W handshake: a cold AVD may
+    # take longer than Android's reporting window. The actual title and
+    # process are independently verified by UIAutomator below.
+    adb("shell", "am", "start", "-n", pkg + "/.MainActivity", timeout=30)
     return pkg
 
 
@@ -130,9 +133,8 @@ def driver_scenarios(output):
 
 
 def citizen_scenario(output):
-    # Fresh test-only application state. No user device or data is involved.
-    adb("shell", "am", "force-stop", "com.elms.driver_app")
-    assert "Success" in adb("shell", "pm", "clear", "com.elms.driver_app")
+    # The CI matrix gives this scenario a fresh disposable emulator
+    # and database, never a real user device or a previous driver session.
     open_app("driver")
     wait_node("ELMS DRIVE")
     tap(wait_exact("Citizen"))
@@ -152,11 +154,18 @@ def citizen_scenario(output):
         print("Citizen APK mode joined and received non-obstruction awareness warning", flush=True)
     finally:
         stop("CITPOL")
+    wait_node("MISSION ENDED", timeout=25)
+    # User role is persisted, but joining a network session is explicit.
+    adb("shell", "am", "force-stop", "com.elms.driver_app")
+    open_app("driver")
+    wait_node("ELMS CITIZEN", timeout=90)
+    screen(output, "citizen-relaunch")
+    print("Citizen APK retained its selected role after relaunch", flush=True)
 
 
 def emergency_scenarios(output):
     open_app("emergency")
-    wait_node("ELMS")
+    wait_node("ELMS", timeout=90)
     # Actual emergency app starts and stops each mission through the UI,
     # proving category selection and API wiring, not only endpoint tests.
     for label, expected in [("AMBULANCE", "AMBULANCE"), ("FIRE", "FIRE"), ("POLICE", "POLICE")]:
@@ -166,6 +175,8 @@ def emergency_scenarios(output):
         tap(wait_exact("CONFIRM & ACTIVATE MISSION"))
         poll(lambda: api("/api/emergency/AMB001/corridor").get("status") == "ACTIVE")
         assert api("/api/emergency/AMB001/corridor")["emergency_type"] == expected
+        wait_exact("STOP MISSION", timeout=45)
+        screen(output, "emergency-" + expected.lower() + "-active")
         tap(wait_exact("STOP MISSION", timeout=25))
         wait_node("Stop Emergency Mission?")
         # Dialog is on top; UIAutomator exposes only its interactive nodes.
@@ -177,6 +188,7 @@ def emergency_scenarios(output):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--scenario", required=True, choices=("driver", "citizen", "operator"))
     args = parser.parse_args()
     args.output.mkdir(exist_ok=True, parents=True)
     health = api("/health")
@@ -186,17 +198,31 @@ def main():
     assert health["database"]["database_name"] == "elms_emulator_roles"
     assert health["database"]["indexes_initialized"] and not health.get("authentication_required", False)
     adb("logcat", "-c")
-    driver_scenarios(args.output)
-    citizen_scenario(args.output)
-    emergency_scenarios(args.output)
-    for role in ("driver", "emergency"):
+    cases = {"driver": driver_scenarios, "citizen": citizen_scenario,
+             "operator": emergency_scenarios}
+    try:
+        cases[args.scenario](args.output)
+    finally:
+        # Capture diagnostics even when a selector, lifecycle or backend
+        # assertion fails; never conflate a failed test with a successful one.
+        try:
+            screen(args.output, args.scenario + "-final")
+            (args.output / (args.scenario + "-ui.xml")).write_text(
+                ET.tostring(snapshot(), encoding="unicode"))
+        except (subprocess.SubprocessError, ET.ParseError):
+            pass
+        role = "emergency" if args.scenario == "operator" else "driver"
         pkg = f"com.elms.{role}_app"
         pid = adb("shell", "pidof", pkg).strip().split()
-        assert pid, f"{role} stopped unexpectedly"
-        log = adb("logcat", "-d", "--pid", pid[0])
-        (args.output / f"{role}-role-scenarios-log.txt").write_text(log)
-        assert "FATAL EXCEPTION" not in log and "Unhandled Exception" not in log
-    print("Android role scenarios passed against disposable backend", flush=True)
+        if pid:
+            log = adb("logcat", "-d", "--pid", pid[0])
+            (args.output / f"{args.scenario}-role-scenarios-log.txt").write_text(log)
+        else:
+            log = adb("logcat", "-d", "-b", "crash")
+            (args.output / f"{args.scenario}-crash-log.txt").write_text(log)
+    assert pid, f"{role} stopped unexpectedly"
+    assert "FATAL EXCEPTION" not in log and "Unhandled Exception" not in log
+    print(f"Android {args.scenario} scenarios passed against disposable backend", flush=True)
 
 
 if __name__ == "__main__":

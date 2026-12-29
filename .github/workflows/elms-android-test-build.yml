@@ -103,6 +103,12 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    # Each role gets its own clean emulator and MongoDB instance. A failure
+    # in one role cannot prevent the other independent journeys from running.
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [driver, citizen, operator]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -179,7 +185,15 @@ jobs:
           fi
           "$SDK_ROOT/platform-tools/adb" shell input keyevent 82
       - name: Exercise actual universal APKs without a server
+        if: matrix.scenario == 'driver'
         run: python3 tools/android_apk_smoke.py --artifacts apk-artifacts --output emulator-evidence
+      - name: Install APK for independent role journey
+        if: matrix.scenario != 'driver'
+        shell: bash
+        run: |
+          adb shell am force-stop com.google.android.apps.nexuslauncher
+          if [ "${{ matrix.scenario }}" = "operator" ]; then app=emergency_app; else app=driver_app; fi
+          adb install "apk-artifacts/$app-universal-debug-signed-test-apk/app-release.apk"
       - name: Start disposable MongoDB and FastAPI for synthetic role scenarios
         shell: bash
         run: |
@@ -199,8 +213,8 @@ jobs:
             sleep 2
           done
           curl -fsS http://127.0.0.1:8000/health | python3 -c 'import sys,json; assert json.load(sys.stdin)["database"]["connected"]'
-      - name: Exercise both APKs against isolated real backend
-        run: python3 tools/android_role_scenarios.py --output emulator-evidence
+      - name: Exercise role APK against isolated real backend
+        run: python3 tools/android_role_scenarios.py --scenario "${{ matrix.scenario }}" --output emulator-evidence
       - name: Stop disposable test backend
         if: always()
         run: |
@@ -209,7 +223,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: elms-emulator-smoke-evidence
+          name: elms-emulator-${{ matrix.scenario }}-evidence
           path: emulator-evidence/
           retention-days: 1
           if-no-files-found: ignore
