@@ -49,10 +49,35 @@ async def preview_emergency_route(req: RoutePreviewRequest) -> dict:
     )
 
 
+@router.post("/reroute-check", dependencies=[require_session(allowed_roles=["emergency", "researcher"])])
+async def check_route_deviation(payload: dict = Body(...)) -> dict:
+    lat = float(payload["latitude"])
+    lon = float(payload["longitude"])
+    dest_lat = float(payload["destination_latitude"])
+    dest_lon = float(payload["destination_longitude"])
+    heading = float(payload.get("heading", 0.0))
+    raw_pts = payload.get("route_points") or []
+    pts = [
+        (float(p["latitude"]), float(p["longitude"]))
+        for p in raw_pts
+        if isinstance(p, dict) and "latitude" in p and "longitude" in p
+    ]
+    return await road_routing_service.reroute_if_deviated(
+        lat=lat,
+        lon=lon,
+        route_points=pts,
+        dest_lat=dest_lat,
+        dest_lon=dest_lon,
+        fallback_heading_deg=heading,
+    )
+
+
 @router.post("/start", dependencies=[require_session(allowed_roles=["emergency", "researcher"])])
 async def start_emergency(req: EmergencyStartRequest) -> dict:
     try:
         return await emergency_service.start_emergency(req)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RuntimeError as exc:

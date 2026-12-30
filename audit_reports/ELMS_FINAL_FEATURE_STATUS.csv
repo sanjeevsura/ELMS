@@ -1,0 +1,43 @@
+Feature ID,Component,Feature Name,Implementation Location,Working Level,Test Case IDs,Result,Blocker
+COR-01,Backend,Dynamic corridor allocation,backend/app/engine.py,L3,TC-ENG-01;LIVE-E2E,PASS,Field GPS trial
+COR-02,Backend,IEEE baseline constants preserved,backend/app/config.py,L3,TC-ENG-01..05,PASS,None
+COR-03,Backend,30s prediction & destination clamp,backend/app/engine.py,L3,TC-ENG-04,PASS,None
+COR-04,Backend,7m GeoJSON ENU corridor polygon,backend/app/utils/geo_utils.py,L3,TC-ENG-04,PASS,None
+COR-05,Backend,Six predicted waypoints,backend/app/engine.py,L3,TC-ENG-04,PASS,None
+COR-06,Backend,Obstruction scoring formula,backend/app/engine.py,L3,TC-ENG-05,PASS,None
+COR-07,Backend,Circular weighted heading,backend/app/engine.py,L3,TC-ENG-02,PASS,None
+COR-08,Backend,ETA decay & critical threshold,backend/app/engine.py,L3,TC-ENG-05;TC-ENG-06,PASS,None
+COR-09,Backend,ENU precomputation & bisect optimization,backend/app/engine.py,L3,TC-PERF-1K;TC-PERF-5K;BENCH-10K,PASS,None
+COR-10,Backend,Ahead-of-path filtering (ELMS-001),backend/app/engine.py,L3,TC-P1-01;LIVE-E2E,PASS,None
+COR-11,Backend,Opposite/parallel/perpendicular filtering,backend/app/engine.py,L3,TC-P1-05;TC-MC-01,PASS,None
+COR-12,Backend,Road-aware V2 polyline corridor,backend/app/engine.py,L3,TC-G1-01,PASS,Dedicated OSRM mirror
+COR-13,Backend,Uncertainty-aware V3 adaptive width,backend/app/engine.py,L3,TC-G1-01,PASS,None
+COR-14,Backend,Geodesic degraded confidence gating,backend/app/routing.py;backend/app/engine.py,L3,TC-MC-01,PASS,None
+COR-15,Backend,Operational non-directional safety default,backend/app/config.py;backend/app/engine.py,L3,TC-MC-01;TC-P1-03,PASS,None
+COR-16,Backend,Route preview & deviation rerouting,backend/app/routing.py;backend/app/routes/emergency.py,L3,TC-MC-03;LIVE-E2E,PASS,None
+COR-17,Backend,Concurrent isolation & overlap detection (ELMS-002),backend/app/services/corridor_service.py,L3,TC-P1-04;TC-MC-03;LIVE-E2E,PASS,None
+COR-18,Backend,AMBULANCE FIRE POLICE dispatch types,backend/app/models.py;backend/app/services/emergency_service.py,L3,TC-MC-03;LIVE-E2E,PASS,None
+COR-19,Backend,Velocity-compensated GPS filter & jump check,backend/app/engine.py,L3,TC-P1-02;TC-P1-06,PASS,None
+COR-20,Backend,Alert cooldown hysteresis,backend/app/services/corridor_service.py,L3,TC-CODE-INSPECT,PASS,Live drive timing
+COR-21,Backend,MongoDB 2dsphere + backup/restore CLI,backend/app/database.py;backend/scripts/backup_restore.py,L3,TC-API-01;LIVE-DB-BKP,PASS,Prod SCRAM/TLS hosting
+COR-22,Backend,Anonymous HMAC auth RBAC & token revocation,backend/app/security.py;backend/app/routes/auth.py,L3,TC-P1-08;TC-MC-03;LIVE-E2E,PASS,None
+COR-23,Backend,Offline/cached emergency facilities API,backend/app/services/facility_service.py;backend/app/routes/facilities.py,L3,TC-MC-03;LIVE-E2E,PASS,None
+COR-24,Backend,Operational analytics endpoint,backend/app/routes/admin.py,L3,TC-MC-03;LIVE-E2E,PASS,None
+ALT-01,Backend,8 Alert severity & expiry lifecycle states,backend/app/models.py;backend/app/services/alert_service.py,L3,TC-G1-03,PASS,None
+ALT-02,Backend,Device receipt display & ack RTT tracking,backend/app/services/alert_service.py,L3,TC-G1-03;LIVE-E2E,PASS,None
+ALT-03,Backend,Targeted WebSocket & snapshot sync,backend/app/websocket_manager.py,L3,TC-API-05;TC-G1-03,PASS,None
+ALT-04,Notifications,Firebase FCM high-priority dispatch,backend/app/notification_service.py,L2,TC-API-06,BLOCKED,Missing Firebase JSON credentials
+CMD-01,ELMS COMMAND,Readiness hub unit lookup & activation,emergency_app/lib/screens/,L3,TC-CMD-05..07,PASS,Physical device verification
+CMD-02,ELMS COMMAND,Bundled offline facilities & search,emergency_app/lib/services/facility_repository.dart,L3,TC-CMD-09,PASS,Field drive verification
+CMD-03,ELMS COMMAND,Route deviation arrival & mission history,emergency_app/lib/screens/mission_history_screen.dart,L3,TC-CMD-BUILD,PASS,Field drive verification
+CMD-04,ELMS COMMAND,Deterministic multilingual voice assistant,emergency_app/lib/services/voice_assistant_service.dart,L3,TC-CMD-08,PASS,Device speaker/mic check
+CMD-05,ELMS COMMAND,Universal Debug & Signed Release APK,emergency_app/android/app/build.gradle.kts,L3,TC-APK-CMD,BLOCKED,Missing android/key.properties
+DRV-01,ELMS DRIVE,Anonymous registration consent history & purge,driver_app/lib/services/driver_controller.dart,L3,TC-DRV-01;LIVE-E2E,PASS,Physical device check
+DRV-02,ELMS DRIVE,Drive Mode speed hysteresis,driver_app/lib/models/driver_models.dart,L3,TC-DRV-05,PASS,Road test pending
+DRV-03,ELMS DRIVE,Offline pending sync queue & backoff,driver_app/lib/services/offline_sync_queue.dart,L3,TC-DRV-06,PASS,Field connectivity drop test
+DRV-04,ELMS DRIVE,EN/TE/TA phrases TTS controls & voice commands,driver_app/lib/services/audio_haptic_service.dart,L3,TC-DRV-02;TC-DRV-07,PASS,Native TE/TA TTS check
+DRV-05,ELMS DRIVE,Universal Debug & Signed Release APK,driver_app/android/app/build.gradle.kts,L3,TC-APK-DRV,BLOCKED,Missing android/key.properties
+CTL-01,ELMS CONTROL,Authority dashboard analytics facilities & lab,elms_control/,L3,TC-G1-04;LIVE-WEB-SHOTS,PASS,Prod hosting auth
+WEB-01,ELMS WEB,Installable PWA no fake GPS fallback & offline shell,elms_web/,L3,TC-G1-04;LIVE-WEB-SHOTS,PASS,HTTPS origin geolocation
+RES-01,ELMS RESEARCH,18 isolated scenarios & N=4..10000 benchmarks,backend/app/routes/research.py,L3,TC-G1-04;BENCH-434E7EB4,PASS,Real road ground-truth study
+OPS-01,Infrastructure,Docker Compose Nginx TLS CI & Backup CLI,deploy/;backend/scripts/,L2,LIVE-DB-BKP,BLOCKED,Docker daemon & hosting approval

@@ -180,6 +180,23 @@ class DriverApiClient {
     return _decodeOrThrow(resp);
   }
 
+  Future<List<Map<String, dynamic>>> fetchConsentHistory({
+    required String host,
+    required String vehicleId,
+  }) async {
+    try {
+      final resp = await _client
+          .get(_uri(host, '/api/vehicles/$vehicleId/consent/history'), headers: _headers(json: false))
+          .timeout(_timeout);
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        final items = data['events'] as List<dynamic>? ?? const [];
+        return items.whereType<Map<String, dynamic>>().toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
   Future<Map<String, dynamic>> fetchAlerts({
     required String host,
     required String vehicleId,

@@ -1,0 +1,23 @@
+Test Case ID,Suite,Feature / Scope,Result,Measured Evidence
+TC-ENG-01,Backend Pytest,test_effective_speed_minimum_clamp,PASS,27 passed in 2.60s
+TC-ENG-02,Backend Pytest,test_circular_heading_wraparound,PASS,0/360 circular blend verified
+TC-ENG-03,Backend Pytest,test_gps_ema_smoothing_and_jump_rejection,PASS,300 km/h jump rejected
+TC-ENG-04,Backend Pytest,test_path_prediction_six_waypoints_and_7m_valid_corridor,PASS,Closed ENU Shapely polygon
+TC-ENG-05,Backend Pytest,test_obstruction_scoring_exact_formula,PASS,Exact 0.35/0.45/0.20 formula
+TC-ENG-06,Backend Pytest,test_minimum_intervention_decisions_and_dedup,PASS,Dedup verified
+TC-API-01..06,Backend Pytest,API lifecycle privacy sim WS & mocked FCM,PASS,6/6 API integration tests
+TC-P1-01..08,Backend Pytest,ELMS-001/002 GPS lag safety 3-concurrent auth rate-limit,PASS,8/8 Phase 1 tests
+TC-G1-01..04,Backend Pytest,V2/V3 corridors bisect N=1000 receipts/expiry/consent research web,PASS,4/4 Gen1 tests (<150ms N=1000)
+TC-MC-01..03,Backend Pytest,Perpendicular filter N=5000(<500ms) POLICE auth-revoke overlap facilities analytics reroute,PASS,3/3 Master tests
+LIVE-E2E,MongoDB 9.0 + Uvicorn,Health 200/503 auth 401/403/revoke AMB+FIRE+POLICE overlap behind=NO_ALERT receipt ack report consent backup/restore,PASS,master_live_results.json (exit 0)
+BENCH-10K,MongoDB Research Lab,N=4..10000 benchmark (BENCH-434E7EB4) + all 18 scenarios,PASS,Precision 0.9988..1.0000 at N=10000
+WEB-SHOTS,Headless Edge,control_desktop.png control_mobile.png web_mobile.png,PASS,audit_reports/evidence/live_screenshots/
+CMD-ANALYZE,emergency_app,flutter analyze --no-pub,PASS,0 issues found
+CMD-TESTS,emergency_app,9 widget/unit + 1 screenshot pixel test (320..1280px voice offline facilities),PASS,10/10 passed
+CMD-APK-DBG,emergency_app,Universal assembleDebug APK,PASS,176857635 B SHA256 101280CC256B8E495E118213423ADDE0DE4D4B6262EB821ECB747E8517C4D81D
+DRV-ANALYZE,driver_app,flutter analyze --no-pub,PASS,0 issues found
+DRV-TESTS,driver_app,7 widget/unit + 1 screenshot pixel test (320..1280px hysteresis queue voice),PASS,8/8 passed
+DRV-APK-DBG,driver_app,Universal assembleDebug APK,PASS,186715977 B SHA256 E2D34C614831899D5FCB93EB4F3D99C1A8FBCB62041D91D1E8CF7222F7A5AF27
+EXT-FCM,Physical Push,Real Firebase FCM device token & wake,BLOCKED,firebase-service-account.json & google-services.json missing
+EXT-REL-APK,Release Signing,Universal signed ELMS_COMMAND_RELEASE.apk & ELMS_DRIVE_RELEASE.apk,BLOCKED,android/key.properties missing
+EXT-HW-TRIAL,Physical Devices,Two-device Android GPS/TTS/vibration/road trial,BLOCKED,Physical Android phones unavailable in sandbox

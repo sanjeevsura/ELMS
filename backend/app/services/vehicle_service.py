@@ -230,6 +230,18 @@ class VehicleService:
             }
         return doc
 
+    async def get_consent_history(self, vehicle_id: str, limit: int = 50) -> Dict[str, Any]:
+        db = db_manager.require_db()
+        events = await db.audit_events.find(
+            {
+                "entity_type": "vehicle",
+                "entity_id": vehicle_id,
+                "action": {"$in": ["CONSENT_UPDATED", "CONSENT_WITHDRAWN_VEHICLE_DELETED"]},
+            },
+            {"_id": 0},
+        ).sort("created_at", -1).limit(limit).to_list(length=limit)
+        return {"vehicle_id": vehicle_id, "count": len(events), "events": events}
+
     async def save_web_push_subscription(self, vehicle_id: str, subscription: Dict[str, Any]) -> Dict[str, Any]:
         db = db_manager.require_db()
         now = utc_iso()

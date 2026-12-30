@@ -27,6 +27,8 @@ ETA_CRITICAL_SEC: float = 5.0 # Critical ETA below which slow-down is required
 
 WAYPOINT_COUNT: int = 6       # Six predicted trajectory waypoints
 OPPOSITE_HEADING_DEG: float = 135.0
+PERPENDICULAR_MIN_DEG: float = 45.0
+PERPENDICULAR_MAX_DEG: float = 135.0
 HEADING_WEIGHT_GYRO: float = 0.7
 HEADING_WEIGHT_DEST: float = 0.3
 HEADING_BLEND_MIN_SPEED_KMH: float = 5.0
@@ -78,7 +80,11 @@ class Settings(BaseSettings):
     GPS_MAX_DIRECTIONAL_ACCURACY_M: float = MAX_DIRECTIONAL_GPS_ACCURACY_M
     TELEMETRY_TTL_SEC: float = DEFAULT_TELEMETRY_TTL_SEC
     ALERT_EXPIRY_SEC: float = 45.0
+    ALERT_COOLDOWN_SEC: float = 5.0
     MISSION_STALE_EXPIRY_SEC: float = 1800.0
+    SAFETY_STRICT_NON_DIRECTIONAL: bool = False
+    PERPENDICULAR_CROSS_FILTER: bool = True
+    ENFORCE_EMERGENCY_UNIT_REGISTRY: bool = False
     SIMULATION_INTERVAL: float = 1.0
     SIMULATION_SEED: int = 42
 
@@ -86,6 +92,7 @@ class Settings(BaseSettings):
     ENABLE_ROAD_ROUTING: bool = False
     OSRM_BASE_URL: str = "https://router.project-osrm.org"
     ROUTE_DEVIATION_THRESHOLD_M: float = 35.0
+    FACILITIES_DATA_PATH: str = "app/data/facilities_in.json"
 
     AUTH_SECRET_KEY: str = "elms-dev-ephemeral-secret-override-in-env"
     AUTH_TOKEN_TTL_SEC: int = 86400

@@ -1,0 +1,12 @@
+# ELMS Bug Fix & Engineering Remediation Register
+
+| Bug ID | Root Cause Discovered | Resolution Implemented | Verification |
+|---|---|---|---|
+| `ELMS-001` | Missing `long_m < 0` check allowed vehicles behind ambulance to score high & receive alerts | Enforced `long_m < 0` (`BEHIND_EMERGENCY`), self-ID, perpendicular cross-road (`>HALF_WIDTH`), and >135° opposite filters in `engine.py` | Verified in pytest & live MongoDB (`BEHIND1 = NO_ALERT`) |
+| `ELMS-002` | Alert deduplication state stored globally wiped concurrent emergencies on stop | Scoped state strictly to `vehicle_emergency_states(emergency_id, vehicle_id)` + Shapely overlap check | Verified 3 concurrent (`AMB001`, `FIRE001`, `POL001`) |
+| `ELMS-005` | Position-only EMA created `27.51m` trailing lag at `54 km/h` | Velocity feed-forward `v*dt`, accuracy-weighted `alpha`, stationary heading hold, jump/timestamp checks | Measured lag reduced `< 2.0 m` |
+| `BUG-SAFE-01` | Directional `MOVE_LEFT/RIGHT` allowed on unverified/geodesic fallback; unsafe `web/app.js` fake GPS coordinates fallback | Added `routing_confidence=DEGRADED_GEODESIC` & `SAFETY_STRICT_NON_DIRECTIONAL`; removed fake coords fallback in `elms_web/app.js` | `test_master_completion.py` & `elms_web` inspection |
+| `BUG-PERF-01` | `evaluate_vehicles` re-projected corridor segments per vehicle (`~247-432ms` at `N=1000`), and `tracemalloc` slowed benchmarks | Hoisted ENU basis & merged collinear segments once per cycle, filtered corridor neighborhood before `sort()`, used `model_construct` | `N=1000` `< 150ms`, `N=5000` `< 500ms`, `N=10000` `~1.02s` |
+| `BUG-UI-01` | `driver_app` `ActionBanner` overflowed by `6.7 px` on narrow viewports in screenshot test; `elms_web` `<input>` clipped at `390px` | Wrapped emergency badge in `Flexible(ellipsis)` in `action_banner.dart`; added `min-width: 0; max-width: 100%` CSS in `elms_web/index.html` | Zero Flutter overflow + `web_mobile` CSS fixed |
+| `BUG-RACE-01` | Async `DriverController.initialize()` and `EmergencyController.initialize()` could fire listeners/timers after `dispose()` | Added `_disposed` & `_initialized` lifecycle guards cleanly | `driver_app` & `emergency_app` tests exit `0` |
+| `BUG-AUTH-01` | Tokens could not be explicitly revoked; emergency unit authorization revocations were not enforced at `/start` | Added `jti` claim + `POST /api/auth/revoke` + unit authorization check in `emergency_service.py` | `test_police_dispatch_facilities_auth_revoke_overlap_and_analytics` |

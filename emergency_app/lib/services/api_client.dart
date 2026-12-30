@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:latlong2/latlong.dart';
 
 import '../models/elms_models.dart';
 
@@ -245,6 +246,75 @@ class EmergencyApiClient {
     } catch (_) {
       return null;
     }
+  }
+
+  Future<List<MissionHistoryEntry>> fetchMissionHistory({required String host, int limit = 40}) async {
+    try {
+      final resp = await _client
+          .get(_uri(host, '/api/emergency/history?limit=$limit'), headers: _headers(json: false))
+          .timeout(_timeout);
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        final items = data['missions'] as List<dynamic>? ?? const [];
+        return items.whereType<Map<String, dynamic>>().map(MissionHistoryEntry.fromJson).toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  Future<Map<String, dynamic>?> lookupEmergencyUnit({
+    required String host,
+    required String vehicleId,
+  }) async {
+    try {
+      final resp = await _client
+          .get(_uri(host, '/api/admin/emergency-vehicles'), headers: _headers(json: false))
+          .timeout(_timeout);
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        final units = data['emergency_vehicles'] as List<dynamic>? ?? const [];
+        for (final u in units) {
+          if (u is Map<String, dynamic> &&
+              (u['vehicle_id'] as String?)?.toUpperCase() == vehicleId.toUpperCase()) {
+            return u;
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> checkRouteDeviation({
+    required String host,
+    required double latitude,
+    required double longitude,
+    required double destinationLat,
+    required double destinationLon,
+    required double heading,
+    required List<LatLng> routePoints,
+  }) async {
+    try {
+      final resp = await _client
+          .post(
+            _uri(host, '/api/emergency/reroute-check'),
+            headers: _headers(),
+            body: jsonEncode({
+              'latitude': latitude,
+              'longitude': longitude,
+              'destination_latitude': destinationLat,
+              'destination_longitude': destinationLon,
+              'heading': heading,
+              'route_points': routePoints
+                  .map((pt) => {'latitude': pt.latitude, 'longitude': pt.longitude})
+                  .toList(),
+            }),
+          )
+          .timeout(_timeout);
+      if (resp.statusCode == 200) {
+        return jsonDecode(resp.body) as Map<String, dynamic>;
+      }
+    } catch (_) {}
+    return null;
   }
 
   Map<String, dynamic> _decodeOrThrow(http.Response resp) {

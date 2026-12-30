@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
 from app.database import db_manager
-from app.routes import admin, alerts, auth, emergency, metrics, research, simulation, vehicles, websocket
+from app.routes import admin, alerts, auth, emergency, facilities, metrics, research, simulation, vehicles, websocket
 from app.security import rate_limiter
 from app.services.corridor_service import corridor_service
 from app.simulator import sim_controller
@@ -86,6 +86,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(emergency.router)
+app.include_router(facilities.router)
 app.include_router(vehicles.router)
 app.include_router(alerts.router)
 app.include_router(metrics.router)

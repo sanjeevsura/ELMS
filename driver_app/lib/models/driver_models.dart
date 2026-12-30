@@ -130,6 +130,7 @@ class DriverGuidanceState {
     this.emergencyHeading = 0.0,
     this.corridorPolygon = const [],
     this.predictedPath = const [],
+    this.driveModeActive = false,
   });
 
   final String vehicleId;
@@ -159,6 +160,7 @@ class DriverGuidanceState {
   final double emergencyHeading;
   final List<LatLng> corridorPolygon;
   final List<LatLng> predictedPath;
+  final bool driveModeActive;
 
   bool get isUrgentAction =>
       assignedAction == 'MOVE_LEFT_WHEN_SAFE' ||
@@ -168,7 +170,8 @@ class DriverGuidanceState {
 
   bool get isActionable => assignedAction != 'NO_ALERT';
 
-  bool get isDriveMode => speedKmh >= 8.0;
+  /// Drive Mode uses explicit speed hysteresis when tracked (`>=10` enter, `<=4` exit).
+  bool get isDriveMode => driveModeActive || speedKmh >= 10.0;
 
   bool get isExpired => expiresAt != null && DateTime.now().toUtc().isAfter(expiresAt!);
 
@@ -221,6 +224,7 @@ class DriverGuidanceState {
     double? emergencyHeading,
     List<LatLng>? corridorPolygon,
     List<LatLng>? predictedPath,
+    bool? driveModeActive,
     bool clearEmergency = false,
   }) {
     return DriverGuidanceState(
@@ -251,6 +255,7 @@ class DriverGuidanceState {
       emergencyHeading: clearEmergency ? 0.0 : (emergencyHeading ?? this.emergencyHeading),
       corridorPolygon: clearEmergency ? const [] : (corridorPolygon ?? this.corridorPolygon),
       predictedPath: clearEmergency ? const [] : (predictedPath ?? this.predictedPath),
+      driveModeActive: driveModeActive ?? this.driveModeActive,
     );
   }
 

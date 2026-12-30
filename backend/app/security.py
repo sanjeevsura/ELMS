@@ -14,6 +14,7 @@ import json
 import time
 from collections import defaultdict, deque
 from typing import Deque, Dict, Optional, Sequence
+from uuid import uuid4
 
 from fastapi import Depends, Header, HTTPException, Request
 
@@ -34,7 +35,9 @@ def issue_session_token(subject_id: str, role: str, ttl_sec: Optional[int] = Non
     settings = get_settings()
     now = int(time.time())
     exp = now + int(ttl_sec if ttl_sec is not None else settings.AUTH_TOKEN_TTL_SEC)
+    jti = uuid4().hex
     payload = {
+        "jti": jti,
         "sub": subject_id,
         "role": role,
         "iat": now,
@@ -48,14 +51,28 @@ def issue_session_token(subject_id: str, role: str, ttl_sec: Optional[int] = Non
     return {
         "access_token": token,
         "token_type": "bearer",
+        "jti": jti,
         "subject_id": subject_id,
         "role": role,
         "expires_at": exp,
     }
 
 
+_revoked_jtis: Dict[str, int] = {}
+
+
+def revoke_session_token(token: str) -> Optional[str]:
+    """Revoke a signed session token until its expiry timestamp."""
+    payload = verify_session_token(token)
+    jti = str(payload.get("jti") or "")
+    exp = int(payload.get("exp") or int(time.time()) + 3600)
+    if jti:
+        _revoked_jtis[jti] = exp
+    return jti or None
+
+
 def verify_session_token(token: str) -> Dict[str, object]:
-    """Validate HMAC-SHA256 signature and expiration."""
+    """Validate HMAC-SHA256 signature, revocation state, and expiration."""
     settings = get_settings()
     parts = token.split(".")
     if len(parts) != 3:
@@ -67,8 +84,14 @@ def verify_session_token(token: str) -> Dict[str, object]:
     if not hmac.compare_digest(expected_sig, provided_sig):
         raise ValueError("Invalid token signature.")
     payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
-    if int(payload.get("exp", 0)) < int(time.time()):
+    now = int(time.time())
+    if int(payload.get("exp", 0)) < now:
         raise ValueError("Session token expired.")
+    jti = str(payload.get("jti") or "")
+    if jti and jti in _revoked_jtis:
+        if _revoked_jtis[jti] >= now:
+            raise ValueError("Session token has been revoked.")
+        _revoked_jtis.pop(jti, None)
     return payload
 
 

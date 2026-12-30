@@ -86,6 +86,14 @@ async def update_vehicle_consent(vehicle_id: str, req: ConsentUpdateRequest) -> 
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@router.get("/{vehicle_id}/consent/history", dependencies=[require_session(allowed_roles=["driver", "researcher", "authority"], subject_param="vehicle_id")])
+async def get_vehicle_consent_history(vehicle_id: str) -> dict:
+    try:
+        return await vehicle_service.get_consent_history(vehicle_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @router.post("/{vehicle_id}/web-push", dependencies=[require_session(allowed_roles=["driver", "researcher"], subject_param="vehicle_id")])
 async def register_web_push_subscription(vehicle_id: str, req: WebPushSubscriptionRequest) -> dict:
     try:

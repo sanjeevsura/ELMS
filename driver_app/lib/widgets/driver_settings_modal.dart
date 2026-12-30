@@ -21,6 +21,9 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
   late String _lang;
   late bool _lowLight;
   late bool _reducedMotion;
+  late double _speechRate;
+  late double _speechPitch;
+  late double _speechVolume;
   bool _testing = false;
   DriverHealthResult? _testResult;
   String? _validationError;
@@ -34,6 +37,10 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
     _lang = widget.controller.languageCode;
     _lowLight = widget.controller.lowLightTheme;
     _reducedMotion = widget.controller.reducedMotion;
+    _speechRate = widget.controller.speechRate;
+    _speechPitch = widget.controller.speechPitch;
+    _speechVolume = widget.controller.speechVolume;
+    widget.controller.loadConsentHistory();
   }
 
   @override
@@ -61,6 +68,9 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
         sound: _sound,
         haptics: _haptics,
         lang: _lang,
+        rate: _speechRate,
+        pitch: _speechPitch,
+        volume: _speechVolume,
       );
       await widget.controller.setAppearanceSettings(
         lowLight: _lowLight,
@@ -154,6 +164,24 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
                 activeTrackColor: p.emerald,
                 onChanged: (v) => setState(() => _sound = v),
               ),
+              if (_sound) ...[
+                Text(
+                  'Speech Rate (${_speechRate.toStringAsFixed(2)}) & Pitch (${_speechPitch.toStringAsFixed(2)})',
+                  style: TextStyle(color: p.textSecondary, fontSize: 11.5),
+                ),
+                Slider(
+                  value: _speechRate,
+                  min: 0.35,
+                  max: 0.85,
+                  onChanged: (v) => setState(() => _speechRate = v),
+                ),
+                Slider(
+                  value: _speechPitch,
+                  min: 0.75,
+                  max: 1.35,
+                  onChanged: (v) => setState(() => _speechPitch = v),
+                ),
+              ],
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text('Haptic Vibration Alerts', style: TextStyle(color: p.textPrimary, fontSize: 13)),
@@ -195,14 +223,32 @@ class _DriverSettingsModalState extends State<DriverSettingsModal> {
                 height: 44,
                 child: OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(foregroundColor: p.red, side: BorderSide(color: p.red)),
-                  onPressed: () async {
-                    await widget.controller.withdrawConsentAndReset();
-                    if (context.mounted) Navigator.of(context).pop();
-                  },
-                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  label: const Text('WITHDRAW CONSENT & PURGE DATA', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                    onPressed: () async {
+                      await widget.controller.withdrawConsentAndReset();
+                      if (context.mounted) Navigator.of(context).pop();
+                    },
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                    label: const Text('WITHDRAW CONSENT & PURGE DATA', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                  ),
                 ),
-              ),
+              if (widget.controller.consentHistory.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text(
+                    'Consent Audit History (${widget.controller.consentHistory.length})',
+                    style: TextStyle(color: p.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w700),
+                  ),
+                  children: [
+                    for (final ev in widget.controller.consentHistory.take(5))
+                      ListTile(
+                        dense: true,
+                        title: Text('${ev['action'] ?? 'CONSENT'}', style: const TextStyle(fontSize: 11.5)),
+                        subtitle: Text('${ev['created_at'] ?? ''}', style: const TextStyle(fontSize: 10.5)),
+                      ),
+                  ],
+                ),
+              ],
               if (_testResult != null) ...[
                 const SizedBox(height: 10),
                 Container(

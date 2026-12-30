@@ -39,6 +39,7 @@ from app.config import (
     HEADING_WEIGHT_DEST,
     HEADING_WEIGHT_GYRO,
     OPPOSITE_HEADING_DEG,
+    PERPENDICULAR_MIN_DEG,
     S_TH,
     SEVERITY_CRITICAL_M,
     SEVERITY_URGENT_M,
@@ -65,13 +66,14 @@ from app.models import (
     Waypoint,
 )
 from app.utils.geo_utils import (
+    EARTH_RADIUS_M,
     angular_difference_deg,
     build_corridor_polygon_geojson,
     circular_weighted_mean_deg,
     destination_point,
     haversine_distance_m,
     initial_bearing_deg,
-    project_point_onto_path,
+    lat_lon_to_enu,
     resample_polyline_waypoints,
 )
 from app.utils.time_utils import utc_iso, utc_now
@@ -490,6 +492,12 @@ class CorridorDecisionEngine:
             eff_half_width = min(15.0, HALF_WIDTH + min(uncert, 8.0) * 0.5)
 
         polygon_dict = build_corridor_polygon_geojson(path_points, half_width_m=eff_half_width)
+        if road_matched:
+            routing_confidence = "ROAD_MATCHED"
+        elif algorithm_version == AlgorithmVersion.ROAD_AWARE_V2.value:
+            routing_confidence = "DEGRADED_GEODESIC"
+        else:
+            routing_confidence = "BASELINE_GEODESIC"
 
         return CorridorPrediction(
             emergency_id=emergency_id,
@@ -498,6 +506,7 @@ class CorridorDecisionEngine:
             route_version=route_version,
             algorithm_version=algorithm_version,
             road_matched=road_matched,
+            routing_confidence=routing_confidence,
             route_provider=route_provider,
             raw_location=LatLonPoint(latitude=raw_lat, longitude=raw_lon),
             smoothed_location=LatLonPoint(latitude=s_lat, longitude=s_lon),
@@ -536,7 +545,7 @@ class CorridorDecisionEngine:
             2,
         )
         return (
-            ComponentScores(
+            ComponentScores.model_construct(
                 proximity_score=round(s_p, 2),
                 spatial_score=round(s_o, 2),
                 eta_score=round(s_eta, 2),
@@ -548,18 +557,26 @@ class CorridorDecisionEngine:
         self,
         corridor: CorridorPrediction,
         vehicles: Sequence[VehicleInput],
+        force_non_directional: bool = False,
     ) -> Tuple[List[VehicleEvaluation], float]:
         """
         Evaluate all surrounding vehicles against the predicted corridor.
 
         Enforces forward-corridor filtering (longitudinal_m >= 0 and <= D_p + HALF_WIDTH),
-        self-vehicle exclusion, opposite-direction filtering (>135 deg), stale telemetry
-        rejection, adjacent-road suppression (>6.5m), and safety-gated directional moves.
+        self-vehicle exclusion, opposite-direction filtering (>135 deg), perpendicular cross-road
+        filtering outside 7m, stale telemetry rejection, adjacent-road suppression (>6.5m),
+        and safety-gated directional moves (suppressed when degraded or non-directional mode is set).
         """
         t_start = time.perf_counter()
         settings = get_settings()
         max_acc_dir = settings.GPS_MAX_DIRECTIONAL_ACCURACY_M
         ttl_sec = settings.TELEMETRY_TTL_SEC
+        allow_directional_global = (
+            (not force_non_directional)
+            and (not settings.SAFETY_STRICT_NON_DIRECTIONAL)
+            and (corridor.routing_confidence != "DEGRADED_GEODESIC")
+        )
+        perpendicular_filter = settings.PERPENDICULAR_CROSS_FILTER
 
         emg_lat = corridor.smoothed_location.latitude
         emg_lon = corridor.smoothed_location.longitude
@@ -570,20 +587,94 @@ class CorridorDecisionEngine:
             (wp.latitude, wp.longitude) for wp in corridor.waypoints
         ]
 
+        # Precompute local ENU basis and path segments once per evaluation cycle, merging collinear segments
+        cos_origin = max(1e-6, math.cos(math.radians(emg_lat)))
+        deg_to_x = math.radians(1.0) * EARTH_RADIUS_M * cos_origin
+        deg_to_y = math.radians(1.0) * EARTH_RADIUS_M
+        enu_pts = [((lon - emg_lon) * deg_to_x, (lat - emg_lat) * deg_to_y) for lat, lon in path_points]
+        segs: List[Tuple[float, float, float, float, float, float]] = []
+        cum_len = 0.0
+        for idx in range(len(enu_pts) - 1):
+            ax, ay = enu_pts[idx]
+            bx, by = enu_pts[idx + 1]
+            dx = bx - ax
+            dy = by - ay
+            seg_len = math.hypot(dx, dy)
+            if seg_len >= 1e-6:
+                ux, uy = dx / seg_len, dy / seg_len
+                if segs and abs(segs[-1][2] - ux) < 1e-7 and abs(segs[-1][3] - uy) < 1e-7:
+                    prev_ax, prev_ay, prev_ux, prev_uy, prev_len, prev_cum = segs[-1]
+                    segs[-1] = (prev_ax, prev_ay, prev_ux, prev_uy, prev_len + seg_len, prev_cum)
+                else:
+                    segs.append((ax, ay, ux, uy, seg_len, cum_len))
+                cum_len += seg_len
+        seg_count = len(segs)
+        fb_rad = math.radians(h_eff)
+        fb_ux, fb_uy = math.sin(fb_rad), math.cos(fb_rad)
+        cos_phi1 = math.cos(math.radians(emg_lat))
+        inv_v_eff = 1.0 / v_eff
+        algo_ver = corridor.algorithm_version
+        route_ver = corridor.route_version
+        emg_id = corridor.emergency_id
+        emg_veh_id = corridor.vehicle_id
+        pred_dist_bound = corridor.prediction_distance_m + HALF_WIDTH
+        zero_scores = ComponentScores.model_construct(proximity_score=0.0, spatial_score=0.0, eta_score=0.0)
+        deg_to_rad = math.pi / 180.0
+
         precomputed = []
         for veh in vehicles:
-            validate_coordinates(veh.latitude, veh.longitude)
+            v_lat = veh.latitude
+            v_lon = veh.longitude
+            validate_coordinates(v_lat, v_lon)
             v_heading = normalize_heading(veh.heading)
-            dist_m = haversine_distance_m(emg_lat, emg_lon, veh.latitude, veh.longitude)
-            long_m, signed_lat_m, abs_lat_m = project_point_onto_path(
-                veh.latitude,
-                veh.longitude,
-                path_points,
-                fallback_heading_deg=h_eff,
-            )
-            heading_diff = angular_difference_deg(v_heading, h_eff)
             validate_speed(veh.speed_kmh)
-            eta_sec = max(0.0, dist_m / v_eff)
+
+            # Fast precomputed haversine matching haversine_distance_m bit-for-bit
+            phi2 = v_lat * deg_to_rad
+            d_phi = (v_lat - emg_lat) * deg_to_rad
+            d_lambda = (v_lon - emg_lon) * deg_to_rad
+            sin_dp = math.sin(d_phi * 0.5)
+            sin_dl = math.sin(d_lambda * 0.5)
+            hav_a = sin_dp * sin_dp + cos_phi1 * math.cos(phi2) * sin_dl * sin_dl
+            dist_m = EARTH_RADIUS_M * 2.0 * math.atan2(math.sqrt(hav_a), math.sqrt(max(0.0, 1.0 - hav_a)))
+
+            vx = (v_lon - emg_lon) * deg_to_x
+            vy = (v_lat - emg_lat) * deg_to_y
+            if seg_count == 0:
+                long_m = vx * fb_ux + vy * fb_uy
+                signed_lat_m = vx * fb_uy - vy * fb_ux
+            elif seg_count == 1:
+                ax, ay, ux, uy, seg_len, _ = segs[0]
+                raw_proj = (vx - ax) * ux + (vy - ay) * uy
+                clamped_proj = 0.0 if raw_proj < 0.0 else (seg_len if raw_proj > seg_len else raw_proj)
+                long_m = raw_proj
+                signed_lat_m = (vx - (ax + clamped_proj * ux)) * uy - (vy - (ay + clamped_proj * uy)) * ux
+            else:
+                best_dist_sq = float("inf")
+                long_m = 0.0
+                signed_lat_m = 0.0
+                last_seg_idx = seg_count - 1
+                for s_i, (ax, ay, ux, uy, seg_len, seg_cum) in enumerate(segs):
+                    raw_proj = (vx - ax) * ux + (vy - ay) * uy
+                    clamped_proj = 0.0 if raw_proj < 0.0 else (seg_len if raw_proj > seg_len else raw_proj)
+                    px = ax + clamped_proj * ux
+                    py = ay + clamped_proj * uy
+                    d_sq = (vx - px) ** 2 + (vy - py) ** 2
+                    if d_sq < best_dist_sq:
+                        best_dist_sq = d_sq
+                        if s_i == 0 and raw_proj < 0.0:
+                            long_m = raw_proj
+                            signed_lat_m = (vx - ax) * uy - (vy - ay) * ux
+                        elif s_i == last_seg_idx and raw_proj > seg_len:
+                            long_m = seg_cum + raw_proj
+                            signed_lat_m = (vx - px) * uy - (vy - py) * ux
+                        else:
+                            long_m = seg_cum + clamped_proj
+                            signed_lat_m = (vx - px) * uy - (vy - py) * ux
+            abs_lat_m = abs(signed_lat_m)
+
+            heading_diff = angular_difference_deg(v_heading, h_eff)
+            eta_sec = max(0.0, dist_m * inv_v_eff)
 
             precomputed.append(
                 {
@@ -597,9 +688,16 @@ class CorridorDecisionEngine:
                 }
             )
 
-        # Sort once by longitudinal_m for O(log N) adjacent-lane neighbor lookups
+        # Sort only active corridor-neighborhood vehicles by longitudinal_m for O(log N) adjacent-lane neighbor lookups
+        adj_upper = pred_dist_bound + ADJACENT_LONGITUDINAL_CHECK_M
         sorted_items = sorted(
-            [item for item in precomputed if item["veh"].location_sharing],
+            [
+                item
+                for item in precomputed
+                if item["veh"].location_sharing
+                and -ADJACENT_LONGITUDINAL_CHECK_M <= item["long_m"] <= adj_upper
+                and item["abs_lat_m"] <= 15.0
+            ],
             key=lambda x: x["long_m"],
         )
         sorted_longs = [x["long_m"] for x in sorted_items]
@@ -618,14 +716,14 @@ class CorridorDecisionEngine:
 
             safer_side: Optional[str] = None
             directional_permitted = (
-                veh.road_geometry_verified
+                allow_directional_global
+                and veh.road_geometry_verified
                 and veh.has_curb_or_median_data
                 and (veh.gps_accuracy_m is not None and veh.gps_accuracy_m <= max_acc_dir)
             )
-            zero_scores = ComponentScores(proximity_score=0.0, spatial_score=0.0, eta_score=0.0)
 
             # Filter 0A: Emergency vehicle self-exclusion
-            if veh.vehicle_id in {corridor.emergency_id, corridor.vehicle_id}:
+            if veh.vehicle_id in {emg_id, emg_veh_id}:
                 scores = zero_scores
                 s_obs = 0.0
                 action = ActionType.NO_ALERT
@@ -687,6 +785,18 @@ class CorridorDecisionEngine:
                     f"{OPPOSITE_HEADING_DEG:.0f} deg)."
                 )
                 advisory = "Opposite direction; no action required."
+
+            # Filter 4B: Perpendicular cross-road traffic outside 7m active collision corridor
+            elif perpendicular_filter and (PERPENDICULAR_MIN_DEG < heading_diff <= OPPOSITE_HEADING_DEG) and abs_lat_m > HALF_WIDTH:
+                scores = zero_scores
+                s_obs = 0.0
+                action = ActionType.NO_ALERT
+                safety_status = SafetyStatus.PERPENDICULAR_ROAD
+                reason = (
+                    f"Perpendicular cross-road filtered (diff={heading_diff:.1f} deg, "
+                    f"lateral={abs_lat_m:.1f}m > {HALF_WIDTH:.1f}m)."
+                )
+                advisory = "Perpendicular cross street; maintain normal caution."
 
             # Filter 5: Privacy fallback (location sharing disabled within 400m ahead)
             elif not veh.location_sharing and dist_m <= D_GEN:
@@ -773,7 +883,11 @@ class CorridorDecisionEngine:
                             advisory = "Emergency approaching; adjacent lanes occupied. Slow down and yield safely."
                     else:
                         # Corridor Safety Gate: never issue blind left/right maneuvers from GPS alone
-                        safety_status = SafetyStatus.UNVERIFIED_GEOMETRY
+                        safety_status = (
+                            SafetyStatus.DEGRADED_ROUTING
+                            if corridor.routing_confidence == "DEGRADED_GEODESIC"
+                            else SafetyStatus.UNVERIFIED_GEOMETRY
+                        )
                         action = ActionType.GENERAL_WARNING
                         acc_note = (
                             f"accuracy={veh.gps_accuracy_m:.1f}m"
@@ -781,11 +895,14 @@ class CorridorDecisionEngine:
                             else "accuracy=unknown"
                         )
                         reason = (
-                            f"Obstruction S_obs={s_obs:.1f} >= {S_TH:.0f} within {dist_m:.1f}m, but "
-                            f"road/curb/lane geometry unverified or {acc_note} > {max_acc_dir:.0f}m; "
-                            "issuing non-directional GENERAL_WARNING."
+                            f"Obstruction S_obs={s_obs:.1f} >= {S_TH:.0f} within {dist_m:.1f}m, "
+                            f"routing_confidence={corridor.routing_confidence}, {acc_note}; "
+                            "issuing safe non-directional GENERAL_WARNING."
                         )
-                        advisory = "Emergency vehicle approaching. Give way when safe."
+                        advisory = (
+                            "Emergency vehicle approaching. Give way when safe and follow "
+                            "applicable traffic rules."
+                        )
 
                 # Decision Rule 3: Adjacent buffer [3.5m, 6.5m] or low-score <= 200m
                 elif dist_m <= D_STAY and abs_lat_m <= ADJ_BOUNDARY:
@@ -808,14 +925,19 @@ class CorridorDecisionEngine:
 
             action_changed = action != veh.last_dispatched_action
             alert_severity = _compute_alert_severity(action, dist_m, eta_sec, safety_status)
+            r_dist = round(dist_m, 2)
+            r_long = round(long_m, 2)
+            r_alat = round(abs_lat_m, 2)
+            r_hdg_diff = round(heading_diff, 2)
+            r_eta = round(eta_sec, 2)
             why_advisory = {
-                "algorithm_version": corridor.algorithm_version,
+                "algorithm_version": algo_ver,
                 "safety_status": safety_status.value,
-                "distance_m": round(dist_m, 2),
-                "longitudinal_m": round(long_m, 2),
-                "lateral_offset_m": round(abs_lat_m, 2),
-                "heading_diff_deg": round(heading_diff, 2),
-                "eta_sec": round(eta_sec, 2),
+                "distance_m": r_dist,
+                "longitudinal_m": r_long,
+                "lateral_offset_m": r_alat,
+                "heading_diff_deg": r_hdg_diff,
+                "eta_sec": r_eta,
                 "s_p": scores.proximity_score,
                 "s_o": scores.spatial_score,
                 "s_eta": scores.eta_score,
@@ -825,9 +947,9 @@ class CorridorDecisionEngine:
                 "road_geometry_verified": veh.road_geometry_verified,
             }
             evaluations.append(
-                VehicleEvaluation(
+                VehicleEvaluation.model_construct(
                     vehicle_id=veh.vehicle_id,
-                    emergency_id=corridor.emergency_id,
+                    emergency_id=emg_id,
                     latitude=veh.latitude,
                     longitude=veh.longitude,
                     heading=round(v_heading, 2),
@@ -837,12 +959,12 @@ class CorridorDecisionEngine:
                     gps_accuracy_m=veh.gps_accuracy_m,
                     road_geometry_verified=veh.road_geometry_verified,
                     directional_guidance_permitted=directional_permitted,
-                    distance_m=round(dist_m, 2),
-                    longitudinal_m=round(long_m, 2),
+                    distance_m=r_dist,
+                    longitudinal_m=r_long,
                     signed_lateral_offset_m=round(signed_lat_m, 2),
-                    lateral_offset_m=round(abs_lat_m, 2),
-                    heading_diff_deg=round(heading_diff, 2),
-                    eta_sec=round(eta_sec, 2),
+                    lateral_offset_m=r_alat,
+                    heading_diff_deg=r_hdg_diff,
+                    eta_sec=r_eta,
                     component_scores=scores,
                     obstruction_score=s_obs,
                     assigned_action=action,
@@ -850,8 +972,8 @@ class CorridorDecisionEngine:
                     action_changed=action_changed,
                     alert_stage=_action_stage(action),
                     alert_severity=alert_severity,
-                    route_version=corridor.route_version,
-                    algorithm_version=corridor.algorithm_version,
+                    route_version=route_ver,
+                    algorithm_version=algo_ver,
                     safety_status=safety_status,
                     safer_side=safer_side,
                     reason=reason,

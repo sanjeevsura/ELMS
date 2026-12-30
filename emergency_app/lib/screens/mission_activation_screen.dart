@@ -23,12 +23,46 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
   bool _simulationMode = false;
   bool _submitting = false;
   String? _selectedDestId;
+  final TextEditingController _searchCtrl = TextEditingController();
+  List<FacilityPlace> _nearbyFacilities = const [];
+  List<SavedDestination> _searchResults = const [];
 
   @override
   void initState() {
     super.initState();
     _simulationMode = widget.controller.simEnabled;
     widget.controller.refreshReadiness();
+    _loadNearbyFacilities();
+  }
+
+  Future<void> _loadNearbyFacilities() async {
+    final facilityFilter = switch (_selectedType) {
+      EmergencyType.ambulance => 'HOSPITAL',
+      EmergencyType.fire => 'FIRE_STATION',
+      EmergencyType.police => 'POLICE_STATION',
+    };
+    final items = await widget.controller.facilities.getNearbyOffline(
+      origin: widget.controller.corridor.emergencyLocation,
+      facilityType: facilityFilter,
+      limit: 6,
+    );
+    if (!mounted) return;
+    setState(() => _nearbyFacilities = items);
+  }
+
+  Future<void> _runDestinationSearch(String q) async {
+    final results = await widget.controller.facilities.searchPlaces(
+      query: q,
+      origin: widget.controller.corridor.emergencyLocation,
+    );
+    if (!mounted) return;
+    setState(() => _searchResults = results);
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _activate() async {
@@ -225,16 +259,87 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                           _MissionTypeOptionCard(
                             type: type,
                             selected: _selectedType == type,
-                            onTap: () => setState(() => _selectedType = type),
+                            onTap: () {
+                              setState(() => _selectedType = type);
+                              _loadNearbyFacilities();
+                            },
                           ),
                           const SizedBox(height: 10),
+                        ],
+                        if (ctrl.unitAuthorized != null) ...[
+                          const SizedBox(height: 4),
+                          ElmsStatusChip(
+                            label: ctrl.unitAuthorized == true
+                                ? 'Authorized Unit (${ctrl.unitAgencyName ?? 'Verified'})'
+                                : 'Unit Authorization Revoked',
+                            color: ctrl.unitAuthorized == true ? p.emerald : p.red,
+                            backgroundColor:
+                                ctrl.unitAuthorized == true ? p.softMint : p.redContainer,
+                            icon: ctrl.unitAuthorized == true
+                                ? Icons.verified_user_outlined
+                                : Icons.block_rounded,
+                          ),
+                          const SizedBox(height: 8),
                         ],
 
                         const SizedBox(height: 12),
                         Text(
-                          'Optional Destination (Tap to Select — No Typing)',
+                          'Destination & Cached Emergency Facilities',
                           style: TextStyle(color: p.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w800),
                         ),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: _searchCtrl,
+                          decoration: InputDecoration(
+                            hintText: 'Search hospital, station, or address...',
+                            prefixIcon: const Icon(Icons.search_rounded),
+                            suffixIcon: _searchCtrl.text.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.clear_rounded),
+                                    onPressed: () {
+                                      _searchCtrl.clear();
+                                      setState(() => _searchResults = const []);
+                                    },
+                                  )
+                                : null,
+                            filled: true,
+                            fillColor: p.surface,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(color: p.border),
+                            ),
+                          ),
+                          onSubmitted: _runDestinationSearch,
+                          onChanged: (v) {
+                            if (v.trim().isEmpty) {
+                              setState(() => _searchResults = const []);
+                            } else {
+                              _runDestinationSearch(v);
+                            }
+                          },
+                        ),
+                        if (_searchResults.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          for (final item in _searchResults.take(4))
+                            Card(
+                              color: p.surface,
+                              child: ListTile(
+                                dense: true,
+                                leading: Icon(Icons.place_outlined, color: p.teal),
+                                title: Text(item.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                                subtitle: Text(item.subtitle, style: const TextStyle(fontSize: 11)),
+                                trailing: IconButton(
+                                  tooltip: 'Save Favorite',
+                                  icon: Icon(item.isFavorite ? Icons.bookmark : Icons.bookmark_border),
+                                  onPressed: () => ctrl.toggleSavedDestination(item),
+                                ),
+                                onTap: () {
+                                  setState(() => _selectedDestId = item.name);
+                                  ctrl.selectDestination(item.location, label: item.name);
+                                },
+                              ),
+                            ),
+                        ],
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,
@@ -254,10 +359,26 @@ class _MissionActivationScreenState extends State<MissionActivationScreen> {
                                 selected: _selectedDestId == preset.id,
                                 onSelected: (_) {
                                   setState(() => _selectedDestId = preset.id);
-                                  ctrl.selectDestination(preset.location);
+                                  ctrl.selectDestination(preset.location, label: preset.name);
+                                },
+                              ),
+                            for (final fac in _nearbyFacilities.take(4))
+                              ChoiceChip(
+                                label: Text(
+                                  '${fac.name} (${fac.distanceKm?.toStringAsFixed(1) ?? '--'} km)',
+                                ),
+                                selected: _selectedDestId == fac.facilityId,
+                                onSelected: (_) {
+                                  setState(() => _selectedDestId = fac.facilityId);
+                                  ctrl.selectDestination(fac.location, label: fac.name);
                                 },
                               ),
                           ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Offline facility list contains cached coordinates only; bed capacity and live ED status are not verified.',
+                          style: TextStyle(color: p.textSecondary, fontSize: 11),
                         ),
                         if (routePreview != null) ...[
                           const SizedBox(height: 10),

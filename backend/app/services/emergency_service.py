@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from app.config import get_settings
 from app.database import db_manager
 from app.engine import engine
 from app.models import (
     ActionType,
     EmergencyStartRequest,
     EmergencyStatus,
+    EmergencyType,
     EmergencyUpdateRequest,
 )
 from app.services.audit_service import audit_service
@@ -24,7 +26,21 @@ class EmergencyService:
 
     async def start_emergency(self, req: EmergencyStartRequest) -> Dict[str, Any]:
         db = db_manager.require_db()
+        settings = get_settings()
         now = utc_iso()
+        unit_id = req.vehicle_id or req.emergency_id
+
+        # Check emergency vehicle enrollment record if present (enforce when configured or explicitly revoked)
+        enrolled = await db.emergency_vehicles.find_one({"vehicle_id": unit_id})
+        if enrolled is not None:
+            if not bool(enrolled.get("authorized", False)):
+                raise PermissionError(f"Emergency unit '{unit_id}' authorization is revoked.")
+            if not req.is_simulated:
+                enrolled_type = enrolled.get("dispatch_type")
+                if enrolled_type:
+                    req.emergency_type = EmergencyType(enrolled_type)
+        elif settings.ENFORCE_EMERGENCY_UNIT_REGISTRY and not req.is_simulated:
+            raise PermissionError(f"Emergency unit '{unit_id}' is not enrolled/authorized.")
 
         existing = await db.emergencies.find_one({"emergency_id": req.emergency_id})
         if existing and existing.get("status") == EmergencyStatus.ACTIVE.value:

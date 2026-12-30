@@ -1,0 +1,240 @@
+{
+  "dataset_version": "2026.12.1",
+  "region": "India (Metro & Semi-Urban Corridors)",
+  "source": "OpenStreetMap / Public Municipal Facility Coordinates (Offline Cached Reference)",
+  "last_updated": "2026-12-30T00:00:00Z",
+  "disclaimer": "Cached coordinate reference only. Hospital bed availability, trauma readiness, and opening hours are NOT verified in real time.",
+  "facilities": [
+    {
+      "facility_id": "FAC-BLR-HOSP-01",
+      "name": "St. Martha's Hospital",
+      "facility_type": "HOSPITAL",
+      "city": "Bengaluru",
+      "state": "Karnataka",
+      "latitude": 12.9718,
+      "longitude": 77.5861,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-BLR-HOSP-02",
+      "name": "Victoria Hospital (BMCRI)",
+      "facility_type": "HOSPITAL",
+      "city": "Bengaluru",
+      "state": "Karnataka",
+      "latitude": 12.9636,
+      "longitude": 77.5738,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-BLR-HOSP-03",
+      "name": "NIMHANS Emergency Trauma Centre",
+      "facility_type": "HOSPITAL",
+      "city": "Bengaluru",
+      "state": "Karnataka",
+      "latitude": 12.9432,
+      "longitude": 77.5969,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-BLR-HOSP-04",
+      "name": "Manipal Hospital HAL Old Airport Rd",
+      "facility_type": "HOSPITAL",
+      "city": "Bengaluru",
+      "state": "Karnataka",
+      "latitude": 12.9592,
+      "longitude": 77.6480,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-BLR-HOSP-05",
+      "name": "Bowring & Lady Curzon Hospital",
+      "facility_type": "HOSPITAL",
+      "city": "Bengaluru",
+      "state": "Karnataka",
+      "latitude": 12.9822,
+      "longitude": 77.6041,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-BLR-FIRE-01",
+      "name": "Mayo Hall / Shivajinagar Fire Station",
+      "facility_type": "FIRE_STATION",
+      "city": "Bengaluru",
+      "state": "Karnataka",
+      "latitude": 12.9735,
+      "longitude": 77.6075,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-BLR-FIRE-02",
+      "name": "High Grounds Fire & Emergency Station",
+      "facility_type": "FIRE_STATION",
+      "city": "Bengaluru",
+      "state": "Karnataka",
+      "latitude": 12.9890,
+      "longitude": 77.5844,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-BLR-POL-01",
+      "name": "Cubbon Park Traffic & Law Police Station",
+      "facility_type": "POLICE_STATION",
+      "city": "Bengaluru",
+      "state": "Karnataka",
+      "latitude": 12.9781,
+      "longitude": 77.5955,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-BLR-POL-02",
+      "name": "Ulsoor Gate Police Station",
+      "facility_type": "POLICE_STATION",
+      "city": "Bengaluru",
+      "state": "Karnataka",
+      "latitude": 12.9690,
+      "longitude": 77.5858,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-HYD-HOSP-01",
+      "name": "Osmania General Hospital",
+      "facility_type": "HOSPITAL",
+      "city": "Hyderabad",
+      "state": "Telangana",
+      "latitude": 17.3745,
+      "longitude": 78.4744,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-HYD-HOSP-02",
+      "name": "NIMS Panjagutta Hospital",
+      "facility_type": "HOSPITAL",
+      "city": "Hyderabad",
+      "state": "Telangana",
+      "latitude": 17.4216,
+      "longitude": 78.4519,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-HYD-FIRE-01",
+      "name": "Gowlipura / Assembly Fire Station",
+      "facility_type": "FIRE_STATION",
+      "city": "Hyderabad",
+      "state": "Telangana",
+      "latitude": 17.3976,
+      "longitude": 78.4680,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-HYD-POL-01",
+      "name": "Panjagutta Police Station",
+      "facility_type": "POLICE_STATION",
+      "city": "Hyderabad",
+      "state": "Telangana",
+      "latitude": 17.4259,
+      "longitude": 78.4510,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-CHE-HOSP-01",
+      "name": "Rajiv Gandhi Government General Hospital",
+      "facility_type": "HOSPITAL",
+      "city": "Chennai",
+      "state": "Tamil Nadu",
+      "latitude": 13.0815,
+      "longitude": 80.2772,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-CHE-HOSP-02",
+      "name": "Government Royapettah Hospital",
+      "facility_type": "HOSPITAL",
+      "city": "Chennai",
+      "state": "Tamil Nadu",
+      "latitude": 13.0537,
+      "longitude": 80.2640,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-CHE-FIRE-01",
+      "name": "Egmore Fire & Rescue Station",
+      "facility_type": "FIRE_STATION",
+      "city": "Chennai",
+      "state": "Tamil Nadu",
+      "latitude": 13.0762,
+      "longitude": 80.2610,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-CHE-POL-01",
+      "name": "Vepery Police Station",
+      "facility_type": "POLICE_STATION",
+      "city": "Chennai",
+      "state": "Tamil Nadu",
+      "latitude": 13.0856,
+      "longitude": 80.2642,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-DEL-HOSP-01",
+      "name": "AIIMS New Delhi Trauma Centre",
+      "facility_type": "HOSPITAL",
+      "city": "New Delhi",
+      "state": "Delhi",
+      "latitude": 28.5672,
+      "longitude": 77.2100,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-MUM-HOSP-01",
+      "name": "KEM Hospital Parel",
+      "facility_type": "HOSPITAL",
+      "city": "Mumbai",
+      "state": "Maharashtra",
+      "latitude": 19.0019,
+      "longitude": 72.8414,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-VJA-HOSP-01",
+      "name": "Government General Hospital Vijayawada",
+      "facility_type": "HOSPITAL",
+      "city": "Vijayawada",
+      "state": "Andhra Pradesh",
+      "latitude": 16.5162,
+      "longitude": 80.6695,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    },
+    {
+      "facility_id": "FAC-MDU-HOSP-01",
+      "name": "Government Rajaji Hospital Madurai",
+      "facility_type": "HOSPITAL",
+      "city": "Madurai",
+      "state": "Tamil Nadu",
+      "latitude": 9.9267,
+      "longitude": 78.1361,
+      "capabilities_verified": false,
+      "bed_availability_known": false
+    }
+  ]
+}

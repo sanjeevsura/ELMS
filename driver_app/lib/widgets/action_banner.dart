@@ -117,20 +117,24 @@ class ActionBanner extends StatelessWidget {
                         Icon(icon, color: accent, size: 22),
                         const SizedBox(width: 6),
                         if (state.activeEmergencyId != null)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: p.surface,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: accent.withValues(alpha: 0.5)),
-                            ),
-                            child: Text(
-                              '${state.activeEmergencyId!}${state.activeEmergencyType != null ? ' · ${state.activeEmergencyType}' : ''}',
-                              style: TextStyle(
-                                color: accent,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w800,
-                                fontFeatures: const [FontFeature.tabularFigures()],
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: p.surface,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: accent.withValues(alpha: 0.5)),
+                              ),
+                              child: Text(
+                                '${state.activeEmergencyId!}${state.activeEmergencyType != null ? ' · ${state.activeEmergencyType}' : ''}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: accent,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w800,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
                               ),
                             ),
                           ),

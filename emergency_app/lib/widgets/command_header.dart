@@ -15,6 +15,8 @@ class CommandHeader extends StatelessWidget {
     required this.onSettingsTap,
     this.onReadinessTap,
     this.onTimelineTap,
+    this.onHistoryTap,
+    this.onVoiceTap,
   });
 
   final String vehicleId;
@@ -24,6 +26,8 @@ class CommandHeader extends StatelessWidget {
   final VoidCallback onSettingsTap;
   final VoidCallback? onReadinessTap;
   final VoidCallback? onTimelineTap;
+  final VoidCallback? onHistoryTap;
+  final VoidCallback? onVoiceTap;
 
   @override
   Widget build(BuildContext context) {
@@ -100,7 +104,15 @@ class CommandHeader extends StatelessWidget {
             flex: 0,
             child: WsLatencyBadge(status: wsStatus, latencyMs: latencyMs),
           ),
-          if (onReadinessTap != null || onTimelineTap != null)
+          if (onVoiceTap != null)
+            IconButton(
+              tooltip: 'Voice Assistant',
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 48),
+              padding: EdgeInsets.zero,
+              icon: Icon(Icons.record_voice_over_rounded, color: p.teal, size: 20),
+              onPressed: onVoiceTap,
+            ),
+          if (onReadinessTap != null || onTimelineTap != null || onHistoryTap != null)
             PopupMenuButton<String>(
               tooltip: 'Operations Menu',
               padding: EdgeInsets.zero,
@@ -108,6 +120,7 @@ class CommandHeader extends StatelessWidget {
               onSelected: (value) {
                 if (value == 'readiness') onReadinessTap?.call();
                 if (value == 'timeline') onTimelineTap?.call();
+                if (value == 'history') onHistoryTap?.call();
               },
               itemBuilder: (_) => [
                 if (onReadinessTap != null)
@@ -117,6 +130,15 @@ class CommandHeader extends StatelessWidget {
                       dense: true,
                       leading: Icon(Icons.fact_check_outlined),
                       title: Text('System Readiness Hub'),
+                    ),
+                  ),
+                if (onHistoryTap != null)
+                  const PopupMenuItem(
+                    value: 'history',
+                    child: ListTile(
+                      dense: true,
+                      leading: Icon(Icons.history_rounded),
+                      title: Text('Mission History & Reports'),
                     ),
                   ),
                 if (onTimelineTap != null)

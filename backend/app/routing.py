@@ -103,6 +103,7 @@ class RoadRoutingService:
                 return {
                     "provider": "osrm",
                     "road_matched": True,
+                    "routing_confidence": "ROAD_MATCHED",
                     "distance_m": round(float(best.get("distance", 0.0)), 2),
                     "duration_sec": round(float(best.get("duration", 0.0)), 1),
                     "route_points": route_points,
@@ -133,12 +134,13 @@ class RoadRoutingService:
         return {
             "provider": "fallback_geodesic",
             "road_matched": False,
+            "routing_confidence": "DEGRADED_GEODESIC",
             "distance_m": round(dist_m, 2),
             "duration_sec": est_dur,
             "route_points": points,
             "disclaimer": (
-                "Approximate straight-line preview (road matching offline/disabled); "
-                "not verified turn-by-turn navigation."
+                "Degraded straight-line approximation (road matching offline/disabled); "
+                "do not treat as verified turn-by-turn navigation."
             ),
         }
 
@@ -153,6 +155,35 @@ class RoadRoutingService:
             return 0.0
         _, _, abs_lat_m = project_point_onto_path(lat, lon, route_points, fallback_heading_deg)
         return round(abs_lat_m, 2)
+
+    async def reroute_if_deviated(
+        self,
+        lat: float,
+        lon: float,
+        route_points: List[Tuple[float, float]],
+        dest_lat: float,
+        dest_lon: float,
+        fallback_heading_deg: float,
+        threshold_m: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Detect off-route deviation (> threshold_m) and fetch refreshed route geometry if needed."""
+        limit_m = threshold_m if threshold_m is not None else get_settings().ROUTE_DEVIATION_THRESHOLD_M
+        deviation_m = self.compute_route_deviation_m(lat, lon, route_points, fallback_heading_deg)
+        if deviation_m <= limit_m:
+            return {
+                "deviated": False,
+                "deviation_m": deviation_m,
+                "threshold_m": limit_m,
+                "rerouted": False,
+            }
+        updated = await self.preview_route(lat, lon, dest_lat, dest_lon)
+        return {
+            "deviated": True,
+            "deviation_m": deviation_m,
+            "threshold_m": limit_m,
+            "rerouted": True,
+            "route": updated,
+        }
 
 
 road_routing_service = RoadRoutingService()

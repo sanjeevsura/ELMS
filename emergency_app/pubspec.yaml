@@ -37,6 +37,7 @@ dependencies:
   flutter_map: ^7.0.2
   latlong2: ^0.9.1
   geolocator: ^13.0.2
+  flutter_tts: ^4.2.0
   shared_preferences: ^2.3.3
   firebase_core: ^3.12.1
   firebase_messaging: ^15.2.4
@@ -62,6 +63,8 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+  assets:
+    - assets/facilities_in.json
 
   # To add assets to your application, add an assets section, like this:
   # assets:

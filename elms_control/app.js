@@ -1,9 +1,11 @@
 (function () {
   let apiBase = localStorage.getItem('elms_control_api_base') || '';
   let authToken = null;
+  let currentRole = localStorage.getItem('elms_control_role') || 'authority';
   let mapInstance = null;
   let mapLayerGroup = null;
   let lastScenarioResult = null;
+  let lastAnalyticsData = null;
 
   const titles = {
     overview: 'System Overview',
@@ -12,6 +14,8 @@
     vehicles: 'Vehicles & Emergency Unit Enrollment',
     alerts: 'Alerts & Delivery Receipts',
     history: 'Incident History & Reports',
+    analytics: 'Operational Analytics & Reports',
+    facilities: 'Cached Emergency Facilities',
     research: 'Research Laboratory (Isolated)',
     health: 'System Health Checks',
     audit: 'Security & Operational Audit Logs',
@@ -31,10 +35,48 @@
     try {
       const res = await apiFetch('/api/auth/session', {
         method: 'POST',
-        body: JSON.stringify({ subject_id: 'CONTROL_ADMIN', role: 'authority' }),
+        body: JSON.stringify({ subject_id: 'CONTROL_' + currentRole.toUpperCase(), role: currentRole }),
       });
       authToken = res.access_token;
+      const badge = document.getElementById('authRoleBadge');
+      if (badge) badge.textContent = `Session: ${currentRole} (exp ${new Date(res.expires_at * 1000).toLocaleTimeString()})`;
     } catch (_) {}
+  }
+
+  async function refreshAnalytics() {
+    const rng = (document.getElementById('analyticsRange') || {}).value || 'daily';
+    try {
+      const data = await apiFetch(`/api/admin/analytics?range_window=${encodeURIComponent(rng)}`);
+      lastAnalyticsData = data;
+      const funnel = data.delivery_funnel || {};
+      const dispatch = data.missions_by_dispatch || {};
+      document.getElementById('analyticsSummaryBox').innerHTML = `
+        <div class="kpi-grid" style="margin-bottom:12px">
+          <div class="card"><div class="kpi-label">Live Missions (${data.range_window})</div><div class="kpi-value">${data.missions_total}</div></div>
+          <div class="card"><div class="kpi-label">Amb / Fire / Police</div><div class="kpi-value">${dispatch.AMBULANCE || 0} / ${dispatch.FIRE || 0} / ${dispatch.POLICE || 0}</div></div>
+          <div class="card"><div class="kpi-label">Dispatched / Receipt / Ack</div><div class="kpi-value">${funnel.dispatched || 0} / ${funnel.device_receipt_confirmed || 0} / ${funnel.acknowledged || 0}</div></div>
+          <div class="card"><div class="kpi-label">Mean Ack RTT</div><div class="kpi-value">${data.ack_roundtrip_mean_ms != null ? data.ack_roundtrip_mean_ms + ' ms' : '--'}</div></div>
+        </div>
+        <pre class="code-box">${JSON.stringify(data, null, 2)}</pre>`;
+    } catch (e) {
+      document.getElementById('analyticsSummaryBox').innerHTML = `<p class="muted">Analytics unavailable: ${e.message}</p>`;
+    }
+  }
+
+  async function refreshFacilities() {
+    const q = (document.getElementById('facilityQuery') || {}).value || '';
+    const ftype = (document.getElementById('facilityTypeFilter') || {}).value || '';
+    try {
+      const data = await apiFetch(`/api/facilities/search?q=${encodeURIComponent(q)}&facility_type=${encodeURIComponent(ftype)}&limit=30`);
+      document.getElementById('facilitiesTable').innerHTML = renderTable(
+        ['ID', 'Name', 'Type', 'City', 'State', 'Capabilities Verified'],
+        (data.facilities || []).map(f => [
+          f.facility_id, f.name, f.facility_type, f.city, f.state, f.capabilities_verified ? 'YES' : 'UNVERIFIED (CACHE)'
+        ])
+      );
+    } catch (e) {
+      document.getElementById('facilitiesTable').innerHTML = `<p class="muted">Facilities unavailable: ${e.message}</p>`;
+    }
   }
 
   function renderTable(headers, rows) {
@@ -176,9 +218,17 @@
   window.__loadReport = async function (emgId) {
     try {
       const rep = await apiFetch(`/api/emergency/${emgId}/report`);
-      alert(JSON.stringify(rep, null, 2));
+      const box = document.getElementById('historyReportBox');
+      if (box) {
+        box.style.display = 'block';
+        box.textContent = JSON.stringify(rep, null, 2);
+      }
     } catch (e) {
-      alert('Report error: ' + e.message);
+      const box = document.getElementById('historyReportBox');
+      if (box) {
+        box.style.display = 'block';
+        box.textContent = 'Report error: ' + e.message;
+      }
     }
   };
 
@@ -289,11 +339,77 @@
     refreshAll();
   });
 
-  document.getElementById('refreshBtn').addEventListener('click', refreshAll);
+  document.getElementById('refreshBtn').addEventListener('click', () => { refreshAll(); refreshAnalytics(); refreshFacilities(); });
+
+  const roleSel = document.getElementById('roleSelect');
+  if (roleSel) {
+    roleSel.value = currentRole;
+    roleSel.addEventListener('change', async () => {
+      currentRole = roleSel.value;
+      localStorage.setItem('elms_control_role', currentRole);
+      await ensureAuth();
+      refreshAll();
+      refreshAnalytics();
+    });
+  }
+
+  const revokeBtn = document.getElementById('revokeBtn');
+  if (revokeBtn) {
+    revokeBtn.addEventListener('click', async () => {
+      try { await apiFetch('/api/auth/revoke', { method: 'POST' }); } catch (_) {}
+      authToken = null;
+      document.getElementById('authRoleBadge').textContent = 'Session: Revoked';
+    });
+  }
+
+  const histSearch = document.getElementById('historySearch');
+  if (histSearch) {
+    histSearch.addEventListener('input', () => {
+      const q = histSearch.value.trim().toLowerCase();
+      document.querySelectorAll('#historyTable tbody tr').forEach(tr => {
+        tr.style.display = (!q || tr.textContent.toLowerCase().includes(q)) ? '' : 'none';
+      });
+    });
+  }
+
+  const anaRange = document.getElementById('analyticsRange');
+  if (anaRange) anaRange.addEventListener('change', refreshAnalytics);
+
+  const exportCsvBtn = document.getElementById('exportAnalyticsCsvBtn');
+  if (exportCsvBtn) {
+    exportCsvBtn.addEventListener('click', () => {
+      if (!lastAnalyticsData) return;
+      const rows = Object.entries(lastAnalyticsData).map(([k, v]) => `"${k}","${JSON.stringify(v).replace(/"/g, '""')}"`);
+      const blob = new Blob(['metric,value\n' + rows.join('\n')], { type: 'text/csv' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `elms_analytics_${lastAnalyticsData.range_window}.csv`;
+      a.click();
+    });
+  }
+
+  const exportJsonBtn = document.getElementById('exportAnalyticsJsonBtn');
+  if (exportJsonBtn) {
+    exportJsonBtn.addEventListener('click', () => {
+      if (!lastAnalyticsData) return;
+      const blob = new Blob([JSON.stringify(lastAnalyticsData, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `elms_analytics_${lastAnalyticsData.range_window}.json`;
+      a.click();
+    });
+  }
+
+  const facQ = document.getElementById('facilityQuery');
+  const facType = document.getElementById('facilityTypeFilter');
+  if (facQ) facQ.addEventListener('input', refreshFacilities);
+  if (facType) facType.addEventListener('change', refreshFacilities);
 
   document.getElementById('apiBaseInput').value = apiBase;
   ensureAuth().then(() => {
     initResearchTab();
     refreshAll();
+    refreshAnalytics();
+    refreshFacilities();
   });
 })();

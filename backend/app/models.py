@@ -66,6 +66,7 @@ class AlgorithmVersion(str, Enum):
 class SafetyStatus(str, Enum):
     CLEAR = "CLEAR"
     OPPOSITE_DIRECTION = "OPPOSITE_DIRECTION"
+    PERPENDICULAR_ROAD = "PERPENDICULAR_ROAD"
     OUT_OF_RANGE = "OUT_OF_RANGE"
     ADJACENT_SAFE = "ADJACENT_SAFE"
     ADJACENT_ROAD = "ADJACENT_ROAD"
@@ -77,6 +78,7 @@ class SafetyStatus(str, Enum):
     SELF_EXCLUDED = "SELF_EXCLUDED"
     STALE_TELEMETRY = "STALE_TELEMETRY"
     UNVERIFIED_GEOMETRY = "UNVERIFIED_GEOMETRY"
+    DEGRADED_ROUTING = "DEGRADED_ROUTING"
     CONFLICTING_CORRIDORS = "CONFLICTING_CORRIDORS"
 
 
@@ -161,6 +163,7 @@ class CorridorPrediction(BaseModel):
     route_version: int = 1
     algorithm_version: str = AlgorithmVersion.BASELINE_V1.value
     road_matched: bool = False
+    routing_confidence: str = "BASELINE_GEODESIC"
     route_provider: Optional[str] = None
     raw_location: LatLonPoint
     smoothed_location: LatLonPoint
@@ -405,7 +408,7 @@ class ResearchScenarioRunRequest(BaseModel):
     scenario_id: str = Field(default="ahead_corridor", max_length=64)
     algorithm_version: AlgorithmVersion = AlgorithmVersion.BASELINE_V1
     seed: int = Field(default=42, ge=0, le=1000000)
-    vehicle_count: int = Field(default=10, ge=2, le=1000)
+    vehicle_count: int = Field(default=10, ge=2, le=10000)
     gps_noise_m: float = Field(default=0.0, ge=0.0, le=30.0)
     stale_fraction: float = Field(default=0.0, ge=0.0, le=0.5)
     packet_loss_pct: float = Field(default=0.0, ge=0.0, le=50.0)

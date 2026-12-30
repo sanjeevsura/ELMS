@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -158,3 +158,93 @@ async def list_audit_logs(limit: int = Query(default=100, ge=1, le=500)) -> dict
     db = db_manager.require_db()
     docs = await db.audit_events.find({}, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(length=limit)
     return {"count": len(docs), "audit_events": docs}
+
+
+@router.get("/analytics", dependencies=[require_session(allowed_roles=["authority", "researcher", "emergency"])])
+async def get_admin_analytics(
+    range_window: str = Query(default="daily", pattern=r"^(daily|weekly|monthly|custom)$"),
+    start_iso: Optional[str] = Query(default=None),
+    end_iso: Optional[str] = Query(default=None),
+) -> dict:
+    """Compute genuine operational analytics from MongoDB without fabricating empty metrics."""
+    from datetime import datetime, timedelta, timezone
+
+    db = db_manager.require_db()
+    now_dt = datetime.now(timezone.utc)
+    if range_window == "weekly":
+        since_dt = now_dt - timedelta(days=7)
+    elif range_window == "monthly":
+        since_dt = now_dt - timedelta(days=30)
+    elif range_window == "custom" and start_iso:
+        try:
+            since_dt = datetime.fromisoformat(start_iso.replace("Z", "+00:00"))
+        except Exception:
+            since_dt = now_dt - timedelta(days=1)
+    else:
+        since_dt = now_dt - timedelta(days=1)
+
+    since_str = since_dt.isoformat().replace("+00:00", "Z")
+    end_str = end_iso or now_dt.isoformat().replace("+00:00", "Z")
+
+    emgs = await db.emergencies.find(
+        {"is_simulated": False, "created_at": {"$gte": since_str, "$lte": end_str}},
+        {"_id": 0},
+    ).to_list(length=500)
+    alerts = await db.alerts.find(
+        {"is_simulated": False, "created_at": {"$gte": since_str, "$lte": end_str}},
+        {"_id": 0},
+    ).to_list(length=2000)
+    receipts = await db.notification_receipts.find(
+        {"created_at": {"$gte": since_str, "$lte": end_str}},
+        {"_id": 0},
+    ).to_list(length=2000)
+    acks = await db.acknowledgements.find(
+        {"source": "live", "acknowledged_at": {"$gte": since_str, "$lte": end_str}},
+        {"_id": 0},
+    ).to_list(length=2000)
+
+    by_dispatch: Dict[str, int] = {"AMBULANCE": 0, "FIRE": 0, "POLICE": 0}
+    durations: List[float] = []
+    for e in emgs:
+        dt_key = str(e.get("emergency_type", "AMBULANCE")).upper()
+        by_dispatch[dt_key] = by_dispatch.get(dt_key, 0) + 1
+        try:
+            s = datetime.fromisoformat(str(e.get("created_at", "")).replace("Z", "+00:00"))
+            t = datetime.fromisoformat(str(e.get("stopped_at") or e.get("updated_at") or "").replace("Z", "+00:00"))
+            durations.append(max(0.0, (t - s).total_seconds()))
+        except Exception:
+            pass
+
+    by_action: Dict[str, int] = {}
+    by_severity: Dict[str, int] = {}
+    for a in alerts:
+        act = str(a.get("assigned_action", "UNKNOWN"))
+        sev = str(a.get("alert_severity", "NOMINAL"))
+        by_action[act] = by_action.get(act, 0) + 1
+        by_severity[sev] = by_severity.get(sev, 0) + 1
+
+    ack_rtts = [float(x["ack_roundtrip_ms"]) for x in acks if x.get("ack_roundtrip_ms") is not None]
+    confirmed = sum(1 for r in receipts if r.get("device_receipt_confirmed"))
+    displayed = sum(1 for r in receipts if r.get("displayed"))
+
+    return {
+        "range_window": range_window,
+        "start_iso": since_str,
+        "end_iso": end_str,
+        "missions_total": len(emgs),
+        "missions_by_dispatch": by_dispatch,
+        "mission_duration_mean_sec": round(sum(durations) / len(durations), 1) if durations else None,
+        "alerts_total": len(alerts),
+        "alerts_by_action": by_action,
+        "alerts_by_severity": by_severity,
+        "delivery_funnel": {
+            "dispatched": len(alerts),
+            "device_receipt_confirmed": confirmed,
+            "displayed": displayed,
+            "acknowledged": len(acks),
+            "ack_rate_pct": round((len(acks) / float(len(alerts))) * 100.0, 1) if alerts else None,
+        },
+        "ack_roundtrip_mean_ms": round(sum(ack_rtts) / len(ack_rtts), 2) if ack_rtts else None,
+        "ack_roundtrip_max_ms": round(max(ack_rtts), 2) if ack_rtts else None,
+        "generated_at": utc_iso(),
+    }

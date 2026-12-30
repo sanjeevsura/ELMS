@@ -179,6 +179,14 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
             flex: 2,
             child: DriverConnectionBadge(status: ctrl.wsStatus, latencyMs: ctrl.wsLatencyMs),
           ),
+          if (!state.isDriveMode)
+            IconButton(
+              tooltip: 'Voice Assistant',
+              constraints: const BoxConstraints(minWidth: 38, minHeight: 48),
+              padding: EdgeInsets.zero,
+              icon: Icon(Icons.record_voice_over_outlined, color: p.teal, size: 20),
+              onPressed: () => _showDriverVoiceSheet(context, p, ctrl),
+            ),
           IconButton(
             tooltip: 'Settings',
             constraints: const BoxConstraints(minWidth: 38, minHeight: 48),
@@ -260,6 +268,7 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
         TileLayer(
           urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
           userAgentPackageName: 'com.elms.driver',
+          errorTileCallback: (_, _, _) {},
           tileBuilder: (context, tileWidget, tile) => p.isDark
               ? ColorFiltered(colorFilter: _lowLightMapFilter, child: tileWidget)
               : tileWidget,
@@ -498,8 +507,126 @@ class _DriverDashboardScreenState extends State<DriverDashboardScreen> {
               ),
             ],
           ),
+          if (ctrl.pendingSyncCount > 0) ...[
+            const SizedBox(height: 6),
+            Text(
+              '${ctrl.pendingSyncCount} offline update(s) queued — will sync with backoff on reconnect.',
+              style: TextStyle(color: p.amber, fontSize: 11, fontWeight: FontWeight.w700),
+            ),
+          ],
         ],
       ),
+    );
+  }
+
+  void _showDriverVoiceSheet(
+    BuildContext context,
+    DriverPalette p,
+    DriverController ctrl,
+  ) {
+    final textCtrl = TextEditingController();
+    String? lastReply;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: p.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            Future<void> runCmd(String q) async {
+              final res = await ctrl.runVoiceCommand(q);
+              setSheetState(() => lastReply = res['reply'] as String?);
+            }
+
+            return SafeArea(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  16,
+                  16,
+                  16 + MediaQuery.of(ctx).viewInsets.bottom,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.record_voice_over_outlined, color: p.teal),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Driver Voice Assistant (Parked)',
+                          style: TextStyle(color: p.textPrimary, fontSize: 15.5, fontWeight: FontWeight.w800),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        'Repeat the advisory',
+                        'Why did I receive this advisory',
+                        'Show connection status',
+                        'Change language to Telugu',
+                        'Change language to Tamil',
+                        'Stop voice announcements',
+                      ].map((cmd) {
+                        return ActionChip(
+                          label: Text(cmd, style: const TextStyle(fontSize: 11.5)),
+                          onPressed: () => runCmd(cmd),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: textCtrl,
+                            decoration: const InputDecoration(
+                              hintText: 'Speak or type command...',
+                              isDense: true,
+                              border: OutlineInputBorder(),
+                            ),
+                            onSubmitted: (v) {
+                              runCmd(v);
+                              textCtrl.clear();
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton(
+                          onPressed: () {
+                            runCmd(textCtrl.text);
+                            textCtrl.clear();
+                          },
+                          child: const Text('Run'),
+                        ),
+                      ],
+                    ),
+                    if (lastReply != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: p.softMint,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(lastReply!, style: TextStyle(color: p.textPrimary, fontSize: 12.5)),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 }

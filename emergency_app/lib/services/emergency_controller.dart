@@ -6,7 +6,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/elms_models.dart';
 import 'api_client.dart';
+import 'facility_repository.dart';
 import 'location_service.dart';
+import 'voice_assistant_service.dart';
 import 'ws_service.dart';
 
 class EmergencyController extends ChangeNotifier {
@@ -14,9 +16,13 @@ class EmergencyController extends ChangeNotifier {
     EmergencyApiClient? apiClient,
     EmergencyWsService? wsService,
     EmergencyLocationService? locationService,
+    FacilityRepository? facilityRepository,
+    CommandVoiceAssistant? voiceAssistant,
   })  : _api = apiClient ?? EmergencyApiClient(),
         _ws = wsService ?? EmergencyWsService(),
-        _location = locationService ?? EmergencyLocationService();
+        _location = locationService ?? EmergencyLocationService(),
+        _facilities = facilityRepository ?? FacilityRepository(),
+        _voice = voiceAssistant ?? CommandVoiceAssistant();
 
   static const String _prefHostKey = 'elms_backend_host';
   static const String _prefMapLayerKey = 'elms_map_layer';
@@ -29,6 +35,30 @@ class EmergencyController extends ChangeNotifier {
   final EmergencyApiClient _api;
   final EmergencyWsService _ws;
   final EmergencyLocationService _location;
+  final FacilityRepository _facilities;
+  final CommandVoiceAssistant _voice;
+
+  FacilityRepository get facilities => _facilities;
+  CommandVoiceAssistant get voice => _voice;
+
+  bool? _unitAuthorized;
+  bool? get unitAuthorized => _unitAuthorized;
+  String? _unitAgencyName;
+  String? get unitAgencyName => _unitAgencyName;
+
+  String? _destinationLabel;
+  String? get destinationLabel => _destinationLabel;
+  List<SavedDestination> _recentDestinations = const [];
+  List<SavedDestination> get recentDestinations => _recentDestinations;
+  List<SavedDestination> _savedDestinations = const [];
+  List<SavedDestination> get savedDestinations => _savedDestinations;
+
+  bool _routeDeviated = false;
+  bool get routeDeviated => _routeDeviated;
+  double? _lastDeviationM;
+  double? get lastDeviationM => _lastDeviationM;
+  bool _arrivedAtDestination = false;
+  bool get arrivedAtDestination => _arrivedAtDestination;
 
   StreamSubscription<Map<String, dynamic>>? _wsEventsSub;
   StreamSubscription<WsConnectionStatus>? _wsStatusSub;
@@ -190,7 +220,28 @@ class EmergencyController extends ChangeNotifier {
       subjectId: _corridor.emergencyId,
     );
     _ws.connect(_backendHost, vehicleId: _corridor.emergencyId, authToken: token);
+    _recentDestinations = await _facilities.loadRecents();
+    _savedDestinations = await _facilities.loadSavedFavorites();
+    await _lookupUnitAuthorization(_corridor.emergencyId);
     notifyListeners();
+  }
+
+  Future<void> _lookupUnitAuthorization(String vehicleId) async {
+    final unit = await _api.lookupEmergencyUnit(host: _backendHost, vehicleId: vehicleId);
+    if (unit != null) {
+      _unitAuthorized = unit['authorized'] == true;
+      _unitAgencyName = unit['agency_name'] as String?;
+      final dtype = (unit['dispatch_type'] as String? ?? '').toUpperCase();
+      for (final t in EmergencyType.values) {
+        if (t.apiValue == dtype) {
+          _emergencyType = t;
+          break;
+        }
+      }
+    } else {
+      _unitAuthorized = null;
+      _unitAgencyName = null;
+    }
   }
 
   Future<void> refreshReadiness() async {
@@ -227,6 +278,7 @@ class EmergencyController extends ChangeNotifier {
     await prefs.setString(_prefVehicleIdKey, clean);
     final token = await _api.createAuthSession(host: _backendHost, subjectId: clean);
     _ws.connect(_backendHost, vehicleId: clean, authToken: token);
+    await _lookupUnitAuthorization(clean);
     notifyListeners();
   }
 
@@ -253,14 +305,28 @@ class EmergencyController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> selectDestination(LatLng? destination) async {
+  Future<void> selectDestination(LatLng? destination, {String? label}) async {
+    _arrivedAtDestination = false;
+    _routeDeviated = false;
+    _lastDeviationM = null;
     if (destination == null) {
+      _destinationLabel = null;
       _corridor = _corridor.copyWith(clearDestination: true);
       _routePreview = null;
       notifyListeners();
       return;
     }
+    _destinationLabel = label ??
+        '${destination.latitude.toStringAsFixed(4)}, ${destination.longitude.toStringAsFixed(4)}';
     _corridor = _corridor.copyWith(destination: destination);
+    final savedEntry = SavedDestination(
+      name: _destinationLabel!,
+      subtitle: 'Selected emergency destination',
+      latitude: destination.latitude,
+      longitude: destination.longitude,
+    );
+    await _facilities.recordRecent(savedEntry);
+    _recentDestinations = await _facilities.loadRecents();
     notifyListeners();
     try {
       _routePreview = await _api.fetchRoutePreview(
@@ -272,6 +338,20 @@ class EmergencyController extends ChangeNotifier {
       );
       notifyListeners();
     } catch (_) {}
+  }
+
+  Future<void> toggleSavedDestination(SavedDestination dest) async {
+    await _facilities.toggleSavedFavorite(dest);
+    _savedDestinations = await _facilities.loadSavedFavorites();
+    notifyListeners();
+  }
+
+  Future<List<MissionHistoryEntry>> loadMissionHistory({int limit = 40}) {
+    return _api.fetchMissionHistory(host: _backendHost, limit: limit);
+  }
+
+  Future<MissionReportModel?> loadReportForMission(String emergencyId) {
+    return _api.fetchMissionReport(host: _backendHost, emergencyId: emergencyId);
   }
 
   Future<void> updateBackendHost(String rawHost) async {
@@ -468,6 +548,38 @@ class EmergencyController extends ChangeNotifier {
             gpsUncertaintyM: pos.accuracyM,
           );
           await refreshGpsStatus();
+          if (_corridor.active && _corridor.destination != null) {
+            const dist = Distance();
+            final remM = dist.as(
+              LengthUnit.Meter,
+              LatLng(pos.latitude, pos.longitude),
+              _corridor.destination!,
+            );
+            if (remM <= 80.0 && !_arrivedAtDestination) {
+              _arrivedAtDestination = true;
+              _addTimeline('Destination Proximity', 'Within 80 m of ${_destinationLabel ?? 'destination'}', 'NAV');
+              unawaited(_voice.speak('Approaching destination within 80 metres.'));
+            }
+            if (_routePreview != null && _routePreview!.routePoints.length >= 2) {
+              final dev = await _api.checkRouteDeviation(
+                host: _backendHost,
+                latitude: pos.latitude,
+                longitude: pos.longitude,
+                destinationLat: _corridor.destination!.latitude,
+                destinationLon: _corridor.destination!.longitude,
+                heading: pos.heading,
+                routePoints: _routePreview!.routePoints,
+              );
+              if (dev != null) {
+                _routeDeviated = dev['deviated'] == true;
+                _lastDeviationM = (dev['deviation_m'] as num?)?.toDouble();
+                if (_routeDeviated && dev['route'] is Map<String, dynamic>) {
+                  _routePreview = RoutePreviewModel.fromJson(dev['route'] as Map<String, dynamic>);
+                  _addTimeline('Route Recalculated', 'Deviation ${_lastDeviationM?.toStringAsFixed(0)} m detected', 'NAV');
+                }
+              }
+            }
+          }
           notifyListeners();
           if (_corridor.active && !_simEnabled) {
             try {
@@ -486,6 +598,38 @@ class EmergencyController extends ChangeNotifier {
             } catch (e) {
               _errorMessage = 'GPS update sync failed: $e';
               notifyListeners();
+            }
+          }
+          if (_corridor.active && _corridor.destination != null) {
+            const dist = Distance();
+            final remM = dist.as(
+              LengthUnit.Meter,
+              LatLng(pos.latitude, pos.longitude),
+              _corridor.destination!,
+            );
+            if (remM <= 80.0 && !_arrivedAtDestination) {
+              _arrivedAtDestination = true;
+              _addTimeline('Destination Proximity', 'Within 80 m of ${_destinationLabel ?? 'destination'}', 'NAV');
+              unawaited(_voice.speak('Approaching destination within 80 metres.'));
+            }
+            if (_routePreview != null && _routePreview!.routePoints.length >= 2) {
+              final dev = await _api.checkRouteDeviation(
+                host: _backendHost,
+                latitude: pos.latitude,
+                longitude: pos.longitude,
+                destinationLat: _corridor.destination!.latitude,
+                destinationLon: _corridor.destination!.longitude,
+                heading: pos.heading,
+                routePoints: _routePreview!.routePoints,
+              );
+              if (dev != null) {
+                _routeDeviated = dev['deviated'] == true;
+                _lastDeviationM = (dev['deviation_m'] as num?)?.toDouble();
+                if (_routeDeviated && dev['route'] is Map<String, dynamic>) {
+                  _routePreview = RoutePreviewModel.fromJson(dev['route'] as Map<String, dynamic>);
+                  _addTimeline('Route Recalculated', 'Deviation ${_lastDeviationM?.toStringAsFixed(0)} m detected', 'NAV');
+                }
+              }
             }
           }
         },
@@ -711,8 +855,18 @@ class EmergencyController extends ChangeNotifier {
     );
   }
 
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) {
+      super.notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
+    _disposed = true;
     _missionClockTimer?.cancel();
     _wsEventsSub?.cancel();
     _wsStatusSub?.cancel();

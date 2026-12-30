@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../core/theme/hud_theme.dart';
 import '../models/elms_models.dart';
@@ -17,6 +18,7 @@ class EmergencyMap extends StatefulWidget {
     required this.onToggleFollow,
     required this.onUserPan,
     required this.topOverlayInset,
+    this.onLongPressPickDestination,
   });
 
   final EmergencyController controller;
@@ -25,6 +27,7 @@ class EmergencyMap extends StatefulWidget {
   final VoidCallback onToggleFollow;
   final VoidCallback onUserPan;
   final double topOverlayInset;
+  final void Function(LatLng latLng)? onLongPressPickDestination;
 
   @override
   State<EmergencyMap> createState() => _EmergencyMapState();
@@ -74,6 +77,9 @@ class _EmergencyMapState extends State<EmergencyMap> {
                 ctrl.selectVehicle(null);
               }
             },
+            onLongPress: (_, latLng) {
+              widget.onLongPressPickDestination?.call(latLng);
+            },
             onPositionChanged: (_, hasGesture) {
               if (hasGesture) {
                 widget.onUserPan();
@@ -84,6 +90,7 @@ class _EmergencyMapState extends State<EmergencyMap> {
             TileLayer(
               urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
               userAgentPackageName: 'com.elms.emergency',
+              errorTileCallback: (tile, error, stackTrace) {},
               tileBuilder: (context, tileWidget, tile) {
                 return switch (ctrl.mapLayer) {
                   MapLayerStyle.standardOsm => tileWidget,

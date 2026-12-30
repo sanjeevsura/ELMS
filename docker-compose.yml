@@ -27,6 +27,7 @@ services:
       DATABASE_NAME: ${DATABASE_NAME:-elms_database}
       AUTH_REQUIRED: ${AUTH_REQUIRED:-true}
       AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-replace_with_32_char_random_secret}
+      SAFETY_STRICT_NON_DIRECTIONAL: ${SAFETY_STRICT_NON_DIRECTIONAL:-true}
       ENABLE_FCM: ${ENABLE_FCM:-false}
       CORS_ORIGINS: ${CORS_ORIGINS:-https://elms.example.org}
     ports:

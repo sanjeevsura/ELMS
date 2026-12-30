@@ -8,6 +8,27 @@
   let watchId = null;
   let currentAlertId = null;
   let currentEmgId = null;
+  const webHistory = [];
+
+  function updateCompatPanel() {
+    const el = document.getElementById('compatInfo');
+    if (!el) return;
+    const checks = [
+      'Geolocation: ' + ('geolocation' in navigator ? 'Supported' : 'Unsupported'),
+      'WebSocket: ' + ('WebSocket' in window ? 'Supported' : 'Unsupported'),
+      'Notifications: ' + ('Notification' in window ? Notification.permission : 'Unsupported'),
+      'Offline Shell SW: ' + ('serviceWorker' in navigator ? 'Supported' : 'Unsupported'),
+    ];
+    el.textContent = checks.join(' · ');
+  }
+
+  function addHistoryEntry(action, emgId, dist) {
+    if (!action || action === 'NO_ALERT') return;
+    webHistory.unshift(`${new Date().toLocaleTimeString()} · ${emgId || 'EMG'} · ${action} (${Math.round(dist || 0)}m)`);
+    if (webHistory.length > 20) webHistory.pop();
+    const box = document.getElementById('webHistoryList');
+    if (box) box.innerHTML = webHistory.map(row => `<div style="padding:4px 0;border-bottom:1px solid var(--border)">${row}</div>`).join('');
+  }
 
   const phrases = {
     en: {
@@ -83,6 +104,7 @@
         currentAlertId = p.alert_id || currentAlertId;
         currentEmgId = msg.emergency_id;
         renderAdvisory(p.action, msg.emergency_id, p.distance_m, p.eta_seconds);
+        if (msg.event === 'TARGETED_ALERT') addHistoryEntry(p.action, msg.emergency_id, p.distance_m);
       } else if (msg.event === 'CORRIDOR_CLEARED' || msg.event === 'MISSION_STOPPED') {
         currentAlertId = null;
         renderAdvisory('NO_ALERT', null, 0, 0);
@@ -97,38 +119,42 @@
     const sess = await api('/api/auth/session', { subject_id: vid, role: 'driver' });
     token = sess.access_token;
 
-    let lat = 12.9716, lon = 77.5958;
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        async (pos) => {
-          lat = pos.coords.latitude;
-          lon = pos.coords.longitude;
-          await api('/api/vehicles/register', {
-            vehicle_id: vid, latitude: lat, longitude: lon,
-            heading: pos.coords.heading || 0, speed_kmh: (pos.coords.speed || 0) * 3.6,
-            gps_accuracy_m: pos.coords.accuracy, location_sharing: true,
-          });
-        },
-        async () => {
-          await api('/api/vehicles/register', {
-            vehicle_id: vid, latitude: lat, longitude: lon, heading: 90, speed_kmh: 0, location_sharing: true,
-          });
-        }
-      );
-      watchId = navigator.geolocation.watchPosition((pos) => {
-        api(`/api/vehicles/${vid}/location`, {
-          latitude: pos.coords.latitude, longitude: pos.coords.longitude,
-          heading: pos.coords.heading || 0, speed_kmh: (pos.coords.speed || 0) * 3.6,
-          gps_accuracy_m: pos.coords.accuracy, location_sharing: true,
-        }).catch(() => {});
-      });
-    } else {
-      await api('/api/vehicles/register', {
-        vehicle_id: vid, latitude: lat, longitude: lon, heading: 90, speed_kmh: 0, location_sharing: true,
-      });
+    if (!('geolocation' in navigator)) {
+      document.getElementById('advHeadline').textContent = 'Browser Geolocation Unavailable';
+      document.getElementById('advMeta').textContent = 'Cannot participate without browser location support; no fabricated coordinates sent.';
+      return;
     }
-    connectWs(vid);
-    renderAdvisory('NO_ALERT', null, 0, 0);
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        await api('/api/vehicles/register', {
+          vehicle_id: vid,
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          heading: pos.coords.heading || 0,
+          speed_kmh: (pos.coords.speed || 0) * 3.6,
+          gps_accuracy_m: pos.coords.accuracy,
+          location_sharing: true,
+        });
+        connectWs(vid);
+        renderAdvisory('NO_ALERT', null, 0, 0);
+        watchId = navigator.geolocation.watchPosition((p) => {
+          api(`/api/vehicles/${vid}/location`, {
+            latitude: p.coords.latitude,
+            longitude: p.coords.longitude,
+            heading: p.coords.heading || 0,
+            speed_kmh: (p.coords.speed || 0) * 3.6,
+            gps_accuracy_m: p.coords.accuracy,
+            location_sharing: true,
+          }).catch(() => {});
+        });
+      },
+      () => {
+        document.getElementById('advHeadline').textContent = 'Location permission denied or unavailable';
+        document.getElementById('advMeta').textContent = 'Grant browser location permission to share genuine coordinates and receive targeted corridor advisories.';
+      },
+      { enableHighAccuracy: true, timeout: 6000 }
+    );
   });
 
   document.getElementById('ackBtn').addEventListener('click', async () => {
@@ -151,4 +177,6 @@
     document.getElementById('advHeadline').textContent = 'Consent withdrawn — tracking stopped';
     document.getElementById('ackBox').style.display = 'none';
   });
+
+  updateCompatPanel();
 })();

@@ -8,6 +8,7 @@ import 'package:driver_app/models/driver_models.dart';
 import 'package:driver_app/services/audio_haptic_service.dart';
 import 'package:driver_app/services/driver_controller.dart';
 import 'package:driver_app/services/driver_ws_service.dart';
+import 'package:driver_app/services/offline_sync_queue.dart';
 import 'package:driver_app/services/push_notification_service.dart';
 import 'package:driver_app/theme/driver_hud_theme.dart';
 import 'package:driver_app/widgets/action_banner.dart';
@@ -93,7 +94,13 @@ void main() {
       pushService: WebSocketPushNotificationService(),
     );
 
-    for (final size in const [Size(320, 640), Size(390, 844), Size(768, 1024)]) {
+    for (final size in const [
+      Size(320, 640),
+      Size(360, 800),
+      Size(412, 915),
+      Size(768, 1024),
+      Size(1280, 800),
+    ]) {
       await tester.binding.setSurfaceSize(size);
       await tester.pumpWidget(ElmsDriverApp(controller: controller));
       await tester.pump();
@@ -148,5 +155,74 @@ void main() {
 
     expect(find.text('Emergency approaching. Move left when safe.'), findsOneWidget);
     expect(find.text('ACKNOWLEDGE ADVISORY (WHEN SAFE)'), findsOneWidget);
+  });
+
+  test('Drive Mode speed hysteresis prevents flapping between 4 and 10 km/h', () {
+    SharedPreferences.setMockInitialValues({});
+    final controller = DriverController(
+      wsService: FakeDriverWsService(),
+      audioHapticService: FakeAudioHapticService(),
+      pushService: WebSocketPushNotificationService(),
+    );
+    expect(controller.state.isDriveMode, isFalse);
+    controller.updateSimulatedSpeed(7.0);
+    expect(controller.state.isDriveMode, isFalse); // Below enter threshold 10 km/h
+    controller.updateSimulatedSpeed(11.0);
+    expect(controller.state.isDriveMode, isTrue); // Entered >= 10 km/h
+    controller.updateSimulatedSpeed(6.0);
+    expect(controller.state.isDriveMode, isTrue); // Hysteresis holds > 4 km/h
+    controller.updateSimulatedSpeed(3.0);
+    expect(controller.state.isDriveMode, isFalse); // Exited <= 4 km/h
+    controller.dispose();
+  });
+
+  test('OfflineSyncQueue deduplicates idempotent operations and persists cleanly', () async {
+    SharedPreferences.setMockInitialValues({});
+    final q = OfflineSyncQueue();
+    await q.load();
+    await q.enqueue(
+      const QueuedSyncOp(
+        id: 'ack_ALT1',
+        kind: 'acknowledge',
+        payload: {'alert_id': 'ALT1'},
+        createdAtIso: '2026-12-30T00:00:00Z',
+      ),
+    );
+    await q.enqueue(
+      const QueuedSyncOp(
+        id: 'ack_ALT1',
+        kind: 'acknowledge',
+        payload: {'alert_id': 'ALT1'},
+        createdAtIso: '2026-12-30T00:01:00Z',
+      ),
+    );
+    expect(q.count, 1);
+    await q.remove('acknowledge', 'ack_ALT1');
+    expect(q.count, 0);
+  });
+
+  test('Driver deterministic voice commands handle EN/TE/TA safely', () {
+    final svc = AudioHapticService();
+    final te = svc.parseVoiceCommand(
+      'Change language to Telugu',
+      currentAction: 'GENERAL_WARNING',
+      currentReason: 'Ahead',
+      wsConnected: true,
+      distanceM: 120,
+      etaSeconds: 8,
+    );
+    expect(te['intent'], 'change_language');
+    expect(te['lang'], 'te');
+
+    final why = svc.parseVoiceCommand(
+      'Why did I receive this advisory',
+      currentAction: 'GENERAL_WARNING',
+      currentReason: 'Inside corridor',
+      wsConnected: true,
+      distanceM: 120,
+      etaSeconds: 8,
+    );
+    expect(why['intent'], 'why_advisory');
+    expect(why['reply'], contains('120'));
   });
 }

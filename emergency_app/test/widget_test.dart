@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:emergency_app/core/theme/hud_theme.dart';
@@ -8,6 +11,8 @@ import 'package:emergency_app/models/elms_models.dart';
 import 'package:emergency_app/screens/mission_report_screen.dart';
 import 'package:emergency_app/screens/readiness_hub_screen.dart';
 import 'package:emergency_app/services/emergency_controller.dart';
+import 'package:emergency_app/services/facility_repository.dart';
+import 'package:emergency_app/services/voice_assistant_service.dart';
 import 'package:emergency_app/services/ws_service.dart';
 
 class FakeEmergencyWsService extends EmergencyWsService {
@@ -66,7 +71,13 @@ void main() {
     SharedPreferences.setMockInitialValues({'elms_backend_host': '10.0.2.2:8000'});
     final controller = EmergencyController(wsService: FakeEmergencyWsService());
 
-    for (final size in const [Size(320, 640), Size(390, 844), Size(768, 1024)]) {
+    for (final size in const [
+      Size(320, 640),
+      Size(360, 800),
+      Size(412, 915),
+      Size(768, 1024),
+      Size(1280, 800),
+    ]) {
       await tester.binding.setSurfaceSize(size);
       await tester.pumpWidget(ElmsEmergencyApp(controller: controller));
       await tester.pump();
@@ -154,5 +165,54 @@ void main() {
     expect(find.text('COPY ANONYMIZED REPORT (JSON)'), findsOneWidget);
 
     controller.dispose();
+  });
+
+  test('CommandVoiceAssistant parses deterministic EN/TE/TA intents safely', () {
+    final assistant = CommandVoiceAssistant();
+
+    final startRes = assistant.parseCommand(
+      'Start mission',
+      missionActive: false,
+      vehicleId: 'AMB001',
+      backendReachable: true,
+    );
+    expect(startRes.intent, CommandVoiceIntent.startMission);
+    expect(startRes.requiresConfirmation, isTrue);
+
+    final teRes = assistant.parseCommand(
+      'Switch to Telugu',
+      missionActive: false,
+      vehicleId: 'AMB001',
+      backendReachable: true,
+    );
+    expect(teRes.intent, CommandVoiceIntent.changeLanguage);
+    expect(teRes.languageTarget, 'te');
+
+    final etaRes = assistant.parseCommand(
+      'How far is the destination',
+      missionActive: true,
+      vehicleId: 'AMB001',
+      backendReachable: true,
+      destDistanceKm: 2.4,
+      destEtaMin: 5.0,
+    );
+    expect(etaRes.intent, CommandVoiceIntent.distanceEta);
+    expect(etaRes.spokenReply, contains('2.4'));
+  });
+
+  test('FacilityRepository loads offline regional hospitals without verified capabilities',
+      () async {
+    final repo = FacilityRepository(
+      assetLoader: () => File('assets/facilities_in.json').readAsString(),
+    );
+    final hospitals = await repo.getNearbyOffline(
+      origin: const LatLng(12.9716, 77.5946),
+      facilityType: 'HOSPITAL',
+      limit: 5,
+    );
+    expect(hospitals, isNotEmpty);
+    expect(hospitals.first.offlineCached, isTrue);
+    expect(hospitals.first.capabilitiesVerified, isFalse);
+    expect(hospitals.first.bedAvailabilityKnown, isFalse);
   });
 }

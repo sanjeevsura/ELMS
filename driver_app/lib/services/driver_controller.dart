@@ -9,6 +9,7 @@ import 'audio_haptic_service.dart';
 import 'driver_api_client.dart';
 import 'driver_location_service.dart';
 import 'driver_ws_service.dart';
+import 'offline_sync_queue.dart';
 import 'push_notification_service.dart';
 
 class DriverController extends ChangeNotifier {
@@ -40,6 +41,18 @@ class DriverController extends ChangeNotifier {
   final DriverLocationService _location;
   final AudioHapticService _audioHaptic;
   final PushNotificationService _push;
+  final OfflineSyncQueue _syncQueue = OfflineSyncQueue();
+
+  int get pendingSyncCount => _syncQueue.count;
+  double get speechRate => _audioHaptic.speechRate;
+  double get speechPitch => _audioHaptic.speechPitch;
+  double get speechVolume => _audioHaptic.speechVolume;
+
+  List<Map<String, dynamic>> _consentHistory = const [];
+  List<Map<String, dynamic>> get consentHistory => _consentHistory;
+
+  Timer? _syncBackoffTimer;
+  int _syncBackoffSec = 2;
 
   StreamSubscription<Map<String, dynamic>>? _wsEventsSub;
   StreamSubscription<DriverWsStatus>? _wsStatusSub;
@@ -87,8 +100,11 @@ class DriverController extends ChangeNotifier {
 
   String _lastSpokenAction = 'NO_ALERT';
   String? _lastAlertIdSpoken;
+  bool _initialized = false;
 
   Future<void> initialize() async {
+    if (_initialized || _disposed) return;
+    _initialized = true;
     final prefs = await SharedPreferences.getInstance();
     _backendHost = prefs.getString(_prefHostKey) ?? defaultHost;
     final savedVehicleId = prefs.getString(_prefVehicleIdKey) ?? 'V102';
@@ -107,8 +123,10 @@ class DriverController extends ChangeNotifier {
     }
 
     _state = _state.copyWith(vehicleId: savedVehicleId);
+    await _syncQueue.load();
     await _push.initialize();
     await _audioHaptic.initialize();
+    if (_disposed) return;
 
     _fcmTokenSub = _push.tokenStream.listen((token) async {
       if (_state.registered && token.isNotEmpty) {
@@ -145,6 +163,7 @@ class DriverController extends ChangeNotifier {
       _wsStatus = status;
       if (status == DriverWsStatus.connected) {
         _state = _state.copyWith(lastSyncAt: DateTime.now());
+        unawaited(flushPendingSyncQueue());
       }
       notifyListeners();
     });
@@ -157,6 +176,8 @@ class DriverController extends ChangeNotifier {
     });
     _wsEventsSub = _ws.events.listen(_handleWsEvent);
 
+    if (_disposed) return;
+    _expiryCheckTimer?.cancel();
     _expiryCheckTimer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (_state.isActionable && _state.isExpired) {
         _lastSpokenAction = 'NO_ALERT';
@@ -229,17 +250,115 @@ class DriverController extends ChangeNotifier {
     required bool sound,
     required bool haptics,
     String? lang,
+    double? rate,
+    double? pitch,
+    double? volume,
   }) async {
     _audioHaptic.soundEnabled = sound;
     _audioHaptic.hapticsEnabled = haptics;
     if (lang != null) {
       _audioHaptic.languageCode = lang;
     }
+    await _audioHaptic.applyVoiceConfig(rate: rate, pitch: pitch, volume: volume);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefSoundKey, sound);
     await prefs.setBool(_prefHapticsKey, haptics);
     if (lang != null) {
       await prefs.setString(_prefLangKey, lang);
+    }
+    notifyListeners();
+  }
+
+  /// Compute Drive Mode hysteresis (`>= 10 km/h` enter, `<= 4 km/h` exit).
+  bool _applySpeedHysteresis(double speedKmh) {
+    if (_state.driveModeActive) {
+      return speedKmh > 4.0;
+    }
+    return speedKmh >= 10.0;
+  }
+
+  void updateSimulatedSpeed(double speedKmh) {
+    _state = _state.copyWith(
+      speedKmh: speedKmh,
+      driveModeActive: _applySpeedHysteresis(speedKmh),
+    );
+    notifyListeners();
+  }
+
+  Future<void> loadConsentHistory() async {
+    final remote = await _api.fetchConsentHistory(host: _backendHost, vehicleId: _state.vehicleId);
+    if (remote.isNotEmpty) {
+      _consentHistory = remote;
+    }
+    notifyListeners();
+  }
+
+  Future<Map<String, dynamic>> runVoiceCommand(String command) async {
+    final res = _audioHaptic.parseVoiceCommand(
+      command,
+      currentAction: _state.assignedAction,
+      currentReason: _state.reason,
+      wsConnected: _wsStatus == DriverWsStatus.connected,
+      distanceM: _state.distanceM,
+      etaSeconds: _state.etaSeconds,
+    );
+    final intent = res['intent'] as String?;
+    if (intent == 'stop_voice') {
+      await setAudioHapticSettings(sound: false, haptics: hapticsEnabled);
+      await _audioHaptic.stopSpeaking();
+    } else if (intent == 'change_language' && res['lang'] is String) {
+      await setAudioHapticSettings(sound: soundEnabled, haptics: hapticsEnabled, lang: res['lang'] as String);
+      await _audioHaptic.speakPhrase(res['reply'] as String? ?? '');
+    } else {
+      await _audioHaptic.speakPhrase(res['reply'] as String? ?? '');
+    }
+    return res;
+  }
+
+  Future<void> flushPendingSyncQueue() async {
+    if (_syncQueue.count == 0) return;
+    final items = List<QueuedSyncOp>.from(_syncQueue.pending);
+    final remaining = <QueuedSyncOp>[];
+    for (final op in items) {
+      try {
+        if (op.kind == 'acknowledge') {
+          await _api.acknowledgeAlert(
+            host: _backendHost,
+            vehicleId: _state.vehicleId,
+            alertId: op.payload['alert_id'] as String?,
+            emergencyId: op.payload['emergency_id'] as String?,
+          );
+        } else if (op.kind == 'consent') {
+          await _api.updateConsent(
+            host: _backendHost,
+            vehicleId: _state.vehicleId,
+            locationSharing: op.payload['location_sharing'] == true,
+            withdrawCompletely: op.payload['withdraw_completely'] == true,
+          );
+        } else if (op.kind == 'location') {
+          await _api.updateVehicleLocation(
+            host: _backendHost,
+            vehicleId: _state.vehicleId,
+            latitude: (op.payload['latitude'] as num).toDouble(),
+            longitude: (op.payload['longitude'] as num).toDouble(),
+            heading: (op.payload['heading'] as num).toDouble(),
+            speedKmh: (op.payload['speed_kmh'] as num).toDouble(),
+            locationSharing: op.payload['location_sharing'] == true,
+          );
+        }
+        _syncBackoffSec = 2;
+      } catch (_) {
+        remaining.add(op.withAttempt());
+      }
+    }
+    await _syncQueue.replaceAll(remaining);
+    if (remaining.isNotEmpty) {
+      _syncBackoffTimer?.cancel();
+      final wait = _syncBackoffSec;
+      _syncBackoffSec = (_syncBackoffSec * 2).clamp(2, 30);
+      _syncBackoffTimer = Timer(Duration(seconds: wait), () {
+        unawaited(flushPendingSyncQueue());
+      });
     }
     notifyListeners();
   }
@@ -409,6 +528,7 @@ class DriverController extends ChangeNotifier {
             driverLocation: LatLng(sample.latitude, sample.longitude),
             speedKmh: sample.speedKmh,
             heading: sample.heading,
+            driveModeActive: _applySpeedHysteresis(sample.speedKmh),
           );
           notifyListeners();
           if (_state.registered && _state.locationSharing) {
@@ -423,8 +543,23 @@ class DriverController extends ChangeNotifier {
                 locationSharing: _state.locationSharing,
               );
               _state = _state.copyWith(lastSyncAt: DateTime.now());
+              await flushPendingSyncQueue();
             } catch (e) {
-              _errorMessage = 'Location sync failed: $e';
+              await _syncQueue.enqueue(
+                QueuedSyncOp(
+                  id: 'loc_${_state.vehicleId}',
+                  kind: 'location',
+                  payload: {
+                    'latitude': sample.latitude,
+                    'longitude': sample.longitude,
+                    'heading': sample.heading,
+                    'speed_kmh': sample.speedKmh,
+                    'location_sharing': _state.locationSharing,
+                  },
+                  createdAtIso: DateTime.now().toUtc().toIso8601String(),
+                ),
+              );
+              _errorMessage = 'Offline queued (${_syncQueue.count} pending): $e';
               notifyListeners();
             }
           }
@@ -494,7 +629,18 @@ class DriverController extends ChangeNotifier {
       ];
       await _persistHistory();
     } catch (e) {
-      _errorMessage = 'Acknowledgement failed: $e';
+      await _syncQueue.enqueue(
+        QueuedSyncOp(
+          id: 'ack_${_state.activeAlertId ?? 'current'}',
+          kind: 'acknowledge',
+          payload: {
+            'alert_id': _state.activeAlertId,
+            'emergency_id': _state.activeEmergencyId,
+          },
+          createdAtIso: DateTime.now().toUtc().toIso8601String(),
+        ),
+      );
+      _errorMessage = 'Acknowledgement queued offline (${_syncQueue.count} pending): $e';
     } finally {
       _busy = false;
       notifyListeners();
@@ -663,9 +809,20 @@ class DriverController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) {
+      super.notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
+    _disposed = true;
     _expiryCheckTimer?.cancel();
+    _syncBackoffTimer?.cancel();
     _wsEventsSub?.cancel();
     _wsStatusSub?.cancel();
     _wsLatencySub?.cancel();

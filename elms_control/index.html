@@ -24,6 +24,8 @@
         <button class="nav-item" data-tab="vehicles">Vehicles &amp; Units</button>
         <button class="nav-item" data-tab="alerts">Alerts &amp; Receipts</button>
         <button class="nav-item" data-tab="history">Incident History</button>
+        <button class="nav-item" data-tab="analytics">Analytics &amp; Reports</button>
+        <button class="nav-item" data-tab="facilities">Emergency Facilities</button>
         <button class="nav-item" data-tab="research">Research Laboratory</button>
         <button class="nav-item" data-tab="health">System Health</button>
         <button class="nav-item" data-tab="audit">Audit Logs</button>
@@ -41,7 +43,13 @@
           <p class="subtitle">Single authoritative FastAPI + MongoDB telemetry (advisory only)</p>
         </div>
         <div class="topbar-actions">
-          <span class="badge" id="authRoleBadge">Role: authority</span>
+          <select id="roleSelect" class="badge" aria-label="Operator Role">
+            <option value="authority">Role: authority</option>
+            <option value="researcher">Role: researcher</option>
+            <option value="emergency">Role: emergency</option>
+          </select>
+          <span class="badge" id="authRoleBadge">Session: Active</span>
+          <button class="btn btn-secondary" id="revokeBtn">Sign Out</button>
           <button class="btn btn-secondary" id="refreshBtn">Refresh Now</button>
         </div>
       </header>
@@ -103,8 +111,50 @@
 
       <section class="tab-panel" id="tab-history">
         <div class="card">
-          <h2>Incident History &amp; Completion Reports</h2>
+          <div class="card-header">
+            <h2>Incident History &amp; Completion Reports</h2>
+            <input type="text" id="historySearch" placeholder="Filter by ID/type..." style="max-width:220px" />
+          </div>
           <div id="historyTable"></div>
+          <pre id="historyReportBox" class="code-box" style="display:none; margin-top:12px;"></pre>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-analytics">
+        <div class="card">
+          <div class="card-header">
+            <h2>Operational Analytics &amp; Reports</h2>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <select id="analyticsRange">
+                <option value="daily">Last 24 Hours (Daily)</option>
+                <option value="weekly">Last 7 Days (Weekly)</option>
+                <option value="monthly">Last 30 Days (Monthly)</option>
+              </select>
+              <button class="btn btn-secondary" id="exportAnalyticsCsvBtn">Export CSV</button>
+              <button class="btn btn-secondary" id="exportAnalyticsJsonBtn">Export JSON</button>
+              <button class="btn btn-secondary" onclick="window.print()">Print / PDF</button>
+            </div>
+          </div>
+          <div id="analyticsSummaryBox">Loading genuine database analytics...</div>
+        </div>
+      </section>
+
+      <section class="tab-panel" id="tab-facilities">
+        <div class="card">
+          <div class="card-header">
+            <h2>Cached Regional Emergency Facilities</h2>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <input type="text" id="facilityQuery" placeholder="Search city or facility..." />
+              <select id="facilityTypeFilter">
+                <option value="">All Types</option>
+                <option value="HOSPITAL">Hospitals</option>
+                <option value="FIRE_STATION">Fire Stations</option>
+                <option value="POLICE_STATION">Police Stations</option>
+              </select>
+            </div>
+          </div>
+          <p class="muted" style="margin-bottom:10px">Cached coordinate dataset only — hospital bed capacity and live ED status are not verified.</p>
+          <div id="facilitiesTable"></div>
         </div>
       </section>
 
@@ -124,7 +174,7 @@
               </select>
             </label>
             <label>Vehicles (N)
-              <input type="number" id="resCount" value="20" min="2" max="1000" />
+              <input type="number" id="resCount" value="20" min="2" max="10000" />
             </label>
             <label>Seed
               <input type="number" id="resSeed" value="42" min="0" />

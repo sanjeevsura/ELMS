@@ -175,12 +175,28 @@ class CorridorService:
             }
         await db.emergencies.update_one({"emergency_id": emergency_id}, {"$set": update_emg})
 
-        # Fetch other active emergencies to detect lateral conflicts cleanly
+        # Fetch other active emergencies to detect corridor overlap and lateral conflicts cleanly
         other_active_emgs = await db.emergencies.find(
             {"status": EmergencyStatus.ACTIVE.value, "emergency_id": {"$ne": emergency_id}},
-            {"_id": 0, "emergency_id": 1},
+            {"_id": 0, "emergency_id": 1, "corridor_polygon": 1},
         ).to_list(length=50)
         active_other_ids = {e["emergency_id"] for e in other_active_emgs}
+        overlapping_emergencies: List[str] = []
+        try:
+            from shapely.geometry import Polygon as ShapelyPolygon
+
+            cur_coords = (corridor.corridor_polygon.coordinates or [[]])[0]
+            if len(cur_coords) >= 4:
+                cur_poly = ShapelyPolygon(cur_coords)
+                for other_emg in other_active_emgs:
+                    other_ring = ((other_emg.get("corridor_polygon") or {}).get("coordinates") or [[]])[0]
+                    if len(other_ring) >= 4 and cur_poly.intersects(ShapelyPolygon(other_ring)):
+                        overlapping_emergencies.append(other_emg["emergency_id"])
+        except Exception:
+            overlapping_emergencies = []
+
+        cooldown_sec = get_settings().ALERT_COOLDOWN_SEC
+        now_epoch = time.time()
 
         ws_dispatch_start = time.perf_counter()
         dispatched_alerts: List[Dict[str, Any]] = []
@@ -227,6 +243,21 @@ class CorridorService:
                     ev.advisory_message = eff_advisory
                     ev.reason = eff_reason
                     ev.action_changed = eff_action != ev.previous_action
+
+            # Cooldown guard: prevent rapid oscillation between non-critical states within ALERT_COOLDOWN_SEC
+            # Never delay escalation to CRITICAL (SLOW_DOWN_AND_KEEP_CLEAR) or clearance to NO_ALERT
+            if (
+                not is_sim
+                and cooldown_sec > 0.0
+                and ev.action_changed
+                and eff_action not in (ActionType.SLOW_DOWN_AND_KEEP_CLEAR, ActionType.NO_ALERT)
+                and ev.previous_action != ActionType.NO_ALERT
+                and prev_st.get("dispatched_epoch") is not None
+                and (now_epoch - float(prev_st["dispatched_epoch"])) < cooldown_sec
+            ):
+                eff_action = ev.previous_action
+                ev.assigned_action = eff_action
+                ev.action_changed = False
 
             if ev.action_changed:
                 dispatched_dt = utc_now()
@@ -370,6 +401,7 @@ class CorridorService:
                                 "is_simulated": is_sim,
                                 "simulation_run_id": eff_sim_run_id if is_sim else None,
                                 "timestamp": dispatched_at,
+                                "dispatched_epoch": now_epoch,
                                 "updated_at": dispatched_at,
                             }
                         },
@@ -486,6 +518,7 @@ class CorridorService:
                     "instructed_count": instructed_count,
                     "alert_reduction_pct": alert_reduction_pct,
                     "calc_time_ms": calc_time_ms,
+                    "overlapping_emergencies": overlapping_emergencies,
                 },
                 "is_simulated": is_sim,
             },
@@ -527,6 +560,7 @@ class CorridorService:
                 "obstructing_count": obstructing_count,
                 "instructed_count": instructed_count,
                 "alert_reduction_pct": alert_reduction_pct,
+                "overlapping_emergencies": overlapping_emergencies,
             },
             "timing": {
                 "request_received_at": req_received_iso,

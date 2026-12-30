@@ -402,3 +402,121 @@ class HealthCheckResult {
   final String message;
   final bool fcmInitialized;
 }
+
+class FacilityPlace {
+  const FacilityPlace({
+    required this.facilityId,
+    required this.name,
+    required this.facilityType,
+    required this.city,
+    required this.state,
+    required this.location,
+    this.distanceKm,
+    this.offlineCached = true,
+    this.capabilitiesVerified = false,
+    this.bedAvailabilityKnown = false,
+  });
+
+  final String facilityId;
+  final String name;
+  final String facilityType;
+  final String city;
+  final String state;
+  final LatLng location;
+  final double? distanceKm;
+  final bool offlineCached;
+  final bool capabilitiesVerified;
+  final bool bedAvailabilityKnown;
+
+  factory FacilityPlace.fromJson(Map<String, dynamic> json) {
+    return FacilityPlace(
+      facilityId: json['facility_id'] as String? ?? 'FAC',
+      name: json['name'] as String? ?? 'Emergency Facility',
+      facilityType: json['facility_type'] as String? ?? 'HOSPITAL',
+      city: json['city'] as String? ?? '',
+      state: json['state'] as String? ?? '',
+      location: LatLng(
+        (json['latitude'] as num).toDouble(),
+        (json['longitude'] as num).toDouble(),
+      ),
+      distanceKm: (json['distance_km'] as num?)?.toDouble(),
+      offlineCached: json['offline_cached'] != false,
+      capabilitiesVerified: json['capabilities_verified'] == true,
+      bedAvailabilityKnown: json['bed_availability_known'] == true,
+    );
+  }
+}
+
+class SavedDestination {
+  const SavedDestination({
+    required this.name,
+    required this.subtitle,
+    required this.latitude,
+    required this.longitude,
+    this.isFavorite = false,
+  });
+
+  final String name;
+  final String subtitle;
+  final double latitude;
+  final double longitude;
+  final bool isFavorite;
+
+  LatLng get location => LatLng(latitude, longitude);
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'subtitle': subtitle,
+        'latitude': latitude,
+        'longitude': longitude,
+        'isFavorite': isFavorite,
+      };
+
+  factory SavedDestination.fromJson(Map<String, dynamic> json) {
+    return SavedDestination(
+      name: json['name'] as String? ?? 'Saved Destination',
+      subtitle: json['subtitle'] as String? ?? '',
+      latitude: (json['latitude'] as num).toDouble(),
+      longitude: (json['longitude'] as num).toDouble(),
+      isFavorite: json['isFavorite'] == true,
+    );
+  }
+}
+
+class MissionHistoryEntry {
+  const MissionHistoryEntry({
+    required this.emergencyId,
+    required this.vehicleId,
+    required this.emergencyType,
+    required this.status,
+    required this.isSimulated,
+    required this.routeVersion,
+    this.updatedAt,
+    this.createdAt,
+    this.stoppedAt,
+  });
+
+  final String emergencyId;
+  final String vehicleId;
+  final String emergencyType;
+  final String status;
+  final bool isSimulated;
+  final int routeVersion;
+  final String? updatedAt;
+  final String? createdAt;
+  final String? stoppedAt;
+
+  factory MissionHistoryEntry.fromJson(Map<String, dynamic> json) {
+    return MissionHistoryEntry(
+      emergencyId: json['emergency_id'] as String? ?? 'AMB001',
+      vehicleId: json['vehicle_id'] as String? ?? (json['emergency_id'] as String? ?? 'AMB001'),
+      emergencyType: json['emergency_type'] as String? ?? 'AMBULANCE',
+      status: json['status'] as String? ?? 'STOPPED',
+      isSimulated: json['is_simulated'] == true,
+      routeVersion: (json['route_version'] as num?)?.toInt() ?? 1,
+      updatedAt: json['updated_at'] as String?,
+      createdAt: json['created_at'] as String?,
+      stoppedAt: json['stopped_at'] as String?,
+    );
+  }
+}
